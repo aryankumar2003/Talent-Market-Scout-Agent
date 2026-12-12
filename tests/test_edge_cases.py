@@ -407,3 +407,47 @@ def test_verify_brief_rejects_fabricated_evidence_on_empty_metric_evidence() -> 
 def test_cli_rejects_blank_role_or_location() -> None:
     exit_code = cli_main(["--role", "   ", "--location", "Austin, TX"])
     assert exit_code == 2
+
+
+def test_save_sample_writes_request_clarifications_and_trimmed_postings(
+    tmp_path: Path,
+) -> None:
+    stub = EdgeCaseStubLLM(always_unclear=True)
+    graph = build_graph(
+        strong_llm=stub,
+        fast_llm=stub,
+        jobs_client=FakeJobsClient("niche", niche_count=2),
+        checkpointer=MemorySaver(),
+    )
+    answers = iter(["Software Engineer", "Austin, TX", "any", "any"])
+    run_session(
+        graph,
+        HiringRequest(role="Engineer", location="Texas"),
+        thread_id="sample-save-test",
+        input_fn=lambda _: next(answers, ""),
+        output_fn=lambda _: None,
+        output_dir=tmp_path,
+        save_sample=True,
+    )
+
+    assert (tmp_path / "request.json").exists()
+    assert (tmp_path / "clarifications.json").exists()
+    assert (tmp_path / "raw_postings.json").exists()
+    req_data = json.loads((tmp_path / "request.json").read_text(encoding="utf-8"))
+    assert req_data["role"] == "Engineer"
+    assert req_data["location"] == "Texas"
+    raw_items = json.loads((tmp_path / "raw_postings.json").read_text(encoding="utf-8"))
+    assert len(raw_items) == 2
+    assert set(raw_items[0].keys()) == {
+        "id",
+        "title",
+        "company",
+        "location",
+        "created",
+        "salary_min",
+        "salary_max",
+        "salary_is_predicted",
+        "currency",
+        "description",
+        "redirect_url",
+    }

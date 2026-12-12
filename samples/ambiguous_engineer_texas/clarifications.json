@@ -1,0 +1,14 @@
+[
+  {
+    "question": "What type of engineer are you hiring (e.g., Software, Civil, Mechanical, Electrical, Data)?",
+    "answer": "Software Engineer"
+  },
+  {
+    "question": "Which city or area in Texas should we search (e.g., Austin, Dallas, Houston), or do you want a statewide search for \"Texas\"?",
+    "answer": "Austin, TX"
+  },
+  {
+    "question": "Optional: Do you have a target seniority level or remote/hybrid/onsite preference?",
+    "answer": "Austin, TX"
+  }
+]

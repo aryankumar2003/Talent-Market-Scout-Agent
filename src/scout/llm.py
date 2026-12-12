@@ -30,7 +30,7 @@ def create_chat_model(
     tier: ModelTier,
     settings: Settings | None = None,
     *,
-    temperature: float = 0.0,
+    temperature: float | None = 0.0,
 ) -> BaseChatModel:
     """Create a chat model for the requested tier using env-configured model IDs."""
     cfg = settings or load_settings()
@@ -38,10 +38,11 @@ def create_chat_model(
     model_name = fast_model if tier == "fast" else strong_model
 
     if provider == "anthropic":
+        # Claude 5.5 models reject explicit `temperature` in /v1/messages; omit via None.
         return ChatAnthropic(
             model=model_name,
             anthropic_api_key=cfg.anthropic_api_key,
-            temperature=temperature,
+            temperature=None,
             max_retries=2,
         )
 
@@ -49,7 +50,7 @@ def create_chat_model(
         return ChatGoogleGenerativeAI(
             model=model_name,
             google_api_key=cfg.google_api_key,
-            temperature=temperature,
+            temperature=0.0 if temperature is None else temperature,
             max_retries=2,
         )
 
@@ -73,7 +74,11 @@ def invoke_structured(
     last_error: Exception | None = None
 
     for candidate in candidates:
-        runnable = candidate.with_structured_output(schema)
+        if isinstance(candidate, ChatAnthropic):
+            # Anthropic Sonnet 5.5 warns/fails on forced tool calling; use native json_schema.
+            runnable = candidate.with_structured_output(schema, method="json_schema")
+        else:
+            runnable = candidate.with_structured_output(schema)
         if hasattr(runnable, "with_retry"):
             runnable = runnable.with_retry(stop_after_attempt=max(1, max_attempts))
         try:

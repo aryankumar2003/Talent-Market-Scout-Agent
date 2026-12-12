@@ -1,0 +1,110 @@
+{
+  "status": "ok",
+  "role": "Data Analyst",
+  "location": "Bangalore",
+  "summary": "Bangalore shows broad Data Analyst demand: 79 relevant postings from 66 distinct employers in the last 30 days, with the top 5 employers holding only 15.19% of postings. Postings are fairly fresh (median age 10.1 days), and 44.3% skew senior. Pay transparency is thin, with only 8 postings disclosing salary, so compensation evidence is low-confidence.",
+  "insights": [
+    {
+      "metric_key": "demand_volume",
+      "claim": "Demand is broad, with 79 relevant Data Analyst postings in the 30-day window.",
+      "confidence": "High",
+      "n_postings": 79,
+      "evidence_ids": [
+        "5969568911",
+        "5983734064",
+        "5989783492"
+      ]
+    },
+    {
+      "metric_key": "employer_concentration",
+      "claim": "Demand is spread across 66 distinct employers; the top 5 employers account for only 15.19% of postings.",
+      "confidence": "High",
+      "n_postings": 79,
+      "evidence_ids": [
+        "5987239980",
+        "5972370915",
+        "5982300432"
+      ]
+    },
+    {
+      "metric_key": "recency",
+      "claim": "Postings are fresh: 20 were posted in the last 7 days and 52 in the last 14 days, with a median age of 10.1 days.",
+      "confidence": "High",
+      "n_postings": 79,
+      "evidence_ids": [
+        "5964774530",
+        "6000805227",
+        "5972408749"
+      ]
+    },
+    {
+      "metric_key": "compensation",
+      "claim": "Only 8 postings disclose pay; the disclosed range is INR 1,100,000 to 1,962,500 (p25 to p75) with a median of 1,525,000, but dispersion is wide (IQR/median 0.5656).",
+      "confidence": "Low",
+      "n_postings": 8,
+      "evidence_ids": [
+        "5987233012",
+        "5997996462",
+        "5964494066"
+      ]
+    },
+    {
+      "metric_key": "top_skills",
+      "claim": "Power BI (7 postings) and SQL (6 postings) lead skill demand, followed by business intelligence and Python (4 each).",
+      "confidence": "High",
+      "n_postings": 79,
+      "evidence_ids": [
+        "5983734064",
+        "5996767200",
+        "5987239994"
+      ]
+    },
+    {
+      "metric_key": "seniority_mix",
+      "claim": "Senior roles make up 44.3% of postings, a meaningful seniority skew.",
+      "confidence": "High",
+      "n_postings": 79,
+      "evidence_ids": [
+        "5995666089",
+        "6000804540",
+        "5988869393"
+      ]
+    },
+    {
+      "metric_key": "remote_mix",
+      "claim": "Remote share is 0%, so roles are on-site or hybrid in Bangalore.",
+      "confidence": "High",
+      "n_postings": 79,
+      "evidence_ids": [
+        "5979238099",
+        "5987233012"
+      ]
+    }
+  ],
+  "recommendations": {
+    "suggested_job_title": "Data Analyst",
+    "salary_band": "INR 1,100,000 to 1,962,500 annual (p25 to p75; median 1,525,000; based on only 8 disclosed postings, low confidence)",
+    "top_skills": [
+      "Power BI",
+      "SQL",
+      "Business Intelligence",
+      "Python",
+      "Azure"
+    ]
+  },
+  "hiring_outlook": {
+    "label": "Hard to fill",
+    "reason": "Only 10.13% of postings disclose pay (8 of 79) and salary dispersion is wide (IQR/median 0.5656), which signals a hard-to-fill market despite broad employer spread (top 5 share 15.19%) and a 44.3% senior share."
+  },
+  "run_notes": {
+    "clarifications": [],
+    "postings_fetched": 154,
+    "postings_relevant": 79,
+    "postings_analysed": 79,
+    "broaden_retries": 0,
+    "assumptions": [
+      "Adzuna captures job-posting demand only; candidate supply was not measured."
+    ],
+    "errors": []
+  }
+}

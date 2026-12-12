@@ -15,6 +15,7 @@ from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 
 from scout.config import Settings, load_settings
@@ -40,6 +41,23 @@ from scout.routing import (
     route_brief_valid,
     route_clarity,
     route_enough,
+)
+from scout.schemas import (
+    Brief,
+    ClarificationQA,
+    EmployerCount,
+    HiringOutlook,
+    HiringRequest,
+    Insight,
+    IntakeAssessment,
+    Posting,
+    PostingFacts,
+    Recommendation,
+    ResolvedRequest,
+    RunNotes,
+    SearchPlan,
+    SkillCount,
+    Stats,
 )
 from scout.state import ScoutState
 from scout.tools.adzuna import AdzunaClient, JobsClient
@@ -164,5 +182,28 @@ def build_graph(
     )
     builder.add_edge("render", END)
 
-    saver = checkpointer if checkpointer is not None else MemorySaver()
+    if checkpointer is not None:
+        saver = checkpointer
+    else:
+        allowed = [
+            ("scout.schemas", cls.__name__)
+            for cls in (
+                Brief,
+                ClarificationQA,
+                EmployerCount,
+                HiringOutlook,
+                HiringRequest,
+                Insight,
+                IntakeAssessment,
+                Posting,
+                PostingFacts,
+                Recommendation,
+                ResolvedRequest,
+                RunNotes,
+                SearchPlan,
+                SkillCount,
+                Stats,
+            )
+        ]
+        saver = MemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=allowed))
     return builder.compile(checkpointer=saver)

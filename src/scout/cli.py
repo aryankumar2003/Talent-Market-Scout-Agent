@@ -12,6 +12,7 @@ Why it exists: Provides the sole user-facing interface and run audit trail.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import uuid
 from collections.abc import Callable, Sequence
@@ -69,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-dir",
         default=None,
         help="Directory to write brief.json, brief.md, and trace.md (defaults under output/).",
+    )
+    parser.add_argument(
+        "--save-sample",
+        action="store_true",
+        help="Also save request.json, clarifications.json (if any), and raw_postings.json.",
     )
     return parser
 
@@ -163,14 +169,31 @@ def render_trace_markdown(
     return "\n".join(lines) + "\n"
 
 
+_USED_POSTING_FIELDS = (
+    "id",
+    "title",
+    "company",
+    "location",
+    "created",
+    "salary_min",
+    "salary_max",
+    "salary_is_predicted",
+    "currency",
+    "description",
+    "redirect_url",
+)
+
+
 def _write_run_artifacts(
     output_dir: Path,
     result: dict[str, Any],
     route_events: list[str],
     *,
     thread_id: str,
+    initial_request: HiringRequest | None = None,
+    save_sample: bool = False,
 ) -> None:
-    """Write `trace.md` (and `brief.json` / `brief.md` when available) to `output_dir`."""
+    """Write `trace.md` (and `brief.json` / `brief.md`, plus sample artifacts if enabled)."""
     output_dir.mkdir(parents=True, exist_ok=True)
     trace_md = render_trace_markdown(result, route_events, thread_id=thread_id)
     (output_dir / "trace.md").write_text(trace_md, encoding="utf-8")
@@ -182,6 +205,36 @@ def _write_run_artifacts(
     if brief_md:
         (output_dir / "brief.md").write_text(brief_md, encoding="utf-8")
 
+    if not save_sample:
+        return
+
+    req_to_save = initial_request or result.get("request")
+    if req_to_save is not None:
+        (output_dir / "request.json").write_text(
+            req_to_save.model_dump_json(indent=2),
+            encoding="utf-8",
+        )
+
+    clarifications = result.get("clarifications") or []
+    if clarifications:
+        (output_dir / "clarifications.json").write_text(
+            json.dumps([qa.model_dump(mode="json") for qa in clarifications], indent=2),
+            encoding="utf-8",
+        )
+
+    raw_postings = result.get("raw_postings") or {}
+    trimmed_postings = [
+        {
+            field: posting.model_dump(mode="json").get(field)
+            for field in _USED_POSTING_FIELDS
+        }
+        for posting in raw_postings.values()
+    ]
+    (output_dir / "raw_postings.json").write_text(
+        json.dumps(trimmed_postings, indent=2),
+        encoding="utf-8",
+    )
+
 
 def run_session(
     graph: Any,
@@ -192,6 +245,7 @@ def run_session(
     output_fn: Callable[[str], None] = print,
     verbose: bool = False,
     output_dir: Path | None = None,
+    save_sample: bool = False,
 ) -> dict[str, Any]:
     """Stream the scout graph to completion, handling HITL pauses and `trace.md` output."""
     tid = thread_id or str(uuid.uuid4())
@@ -253,7 +307,14 @@ def run_session(
     result["_route_events"] = route_events
 
     if output_dir is not None:
-        _write_run_artifacts(output_dir, result, route_events, thread_id=tid)
+        _write_run_artifacts(
+            output_dir,
+            result,
+            route_events,
+            thread_id=tid,
+            initial_request=request,
+            save_sample=save_sample,
+        )
 
     return result
 
@@ -289,6 +350,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             thread_id=tid,
             verbose=args.verbose,
             output_dir=out_dir,
+            save_sample=args.save_sample,
         )
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
