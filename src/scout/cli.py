@@ -236,6 +236,56 @@ def _write_run_artifacts(
     )
 
 
+def step_graph(
+    graph: Any,
+    payload: Any,
+    *,
+    thread_id: str,
+    on_event: Callable[[str], None] | None = None,
+) -> tuple[dict[str, Any] | None, Any | None, list[str]]:
+    """Stream one execution segment until completion or the next HITL interrupt.
+
+    Returns `(final_state_or_none, pending_interrupt_or_none, route_events)`.
+    Shared by both the CLI and the optional Streamlit UI.
+    """
+    config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+    events: list[str] = []
+    pending_interrupt = None
+
+    def _emit(line: str) -> None:
+        if on_event is not None:
+            on_event(line)
+
+    for chunk in graph.stream(payload, config=config, stream_mode="updates"):
+        if "__interrupt__" in chunk:
+            pending_interrupt = chunk["__interrupt__"]
+            events.append("interrupt:ask_user")
+            _emit("  [route] pausing at ask_user interrupt")
+            continue
+
+        for node_name, update in chunk.items():
+            if not isinstance(update, dict):
+                continue
+            node_traces = update.get("trace") or []
+            summary = node_traces[-1] if node_traces else f"node:{node_name}"
+            events.append(summary)
+            _emit(f"  [node] {summary}")
+            for assumption in update.get("assumptions") or []:
+                _emit(f"    [assumption] {assumption}")
+            for err in update.get("errors") or []:
+                _emit(f"    [error] {err}")
+
+            snapshot = dict(graph.get_state(config).values)
+            route_note = _describe_route_after_node(node_name, snapshot)
+            if route_note is not None:
+                events.append(f"route:{route_note}")
+                _emit(f"  [route] {route_note}")
+
+    if pending_interrupt is not None:
+        return None, pending_interrupt, events
+    return dict(graph.get_state(config).values), None, events
+
+
 def run_session(
     graph: Any,
     request: HiringRequest,
@@ -249,44 +299,19 @@ def run_session(
 ) -> dict[str, Any]:
     """Stream the scout graph to completion, handling HITL pauses and `trace.md` output."""
     tid = thread_id or str(uuid.uuid4())
-    config: dict[str, Any] = {"configurable": {"thread_id": tid}}
     route_events: list[str] = []
-
-    def _stream_until_pause_or_end(payload: Any) -> Any | None:
-        pending_interrupt = None
-        for chunk in graph.stream(payload, config=config, stream_mode="updates"):
-            if "__interrupt__" in chunk:
-                pending_interrupt = chunk["__interrupt__"]
-                route_events.append("interrupt:ask_user")
-                if verbose:
-                    output_fn("  [route] pausing at ask_user interrupt")
-                continue
-
-            for node_name, update in chunk.items():
-                if not isinstance(update, dict):
-                    continue
-                node_traces = update.get("trace") or []
-                summary = node_traces[-1] if node_traces else f"node:{node_name}"
-                route_events.append(summary)
-                if verbose:
-                    output_fn(f"  [node] {summary}")
-                    for assumption in update.get("assumptions") or []:
-                        output_fn(f"    [assumption] {assumption}")
-                    for err in update.get("errors") or []:
-                        output_fn(f"    [error] {err}")
-
-                snapshot = dict(graph.get_state(config).values)
-                route_note = _describe_route_after_node(node_name, snapshot)
-                if route_note is not None:
-                    route_events.append(f"route:{route_note}")
-                    if verbose:
-                        output_fn(f"  [route] {route_note}")
-        return pending_interrupt
+    emitter = output_fn if verbose else None
 
     if verbose:
         output_fn(f"Starting run (thread_id={tid})...")
 
-    pending = _stream_until_pause_or_end({"request": request})
+    final_state, pending, events = step_graph(
+        graph,
+        {"request": request},
+        thread_id=tid,
+        on_event=emitter,
+    )
+    route_events.extend(events)
 
     while pending:
         interrupt_obj = pending[0]
@@ -301,9 +326,15 @@ def run_session(
             answer = input_fn(f"Answer {idx}: ").strip()
             answers.append(answer)
 
-        pending = _stream_until_pause_or_end(Command(resume=answers))
+        final_state, pending, events = step_graph(
+            graph,
+            Command(resume=answers),
+            thread_id=tid,
+            on_event=emitter,
+        )
+        route_events.extend(events)
 
-    result = dict(graph.get_state(config).values)
+    result = final_state if final_state is not None else {}
     result["_route_events"] = route_events
 
     if output_dir is not None:

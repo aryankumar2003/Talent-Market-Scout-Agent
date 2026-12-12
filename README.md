@@ -60,6 +60,16 @@ Expected behavior: pauses at `ask_user` via LangGraph `interrupt()` and prints t
 - `--verbose`: streams live node execution and conditional routing decisions to stdout.
 - `--output-dir <path>`: overrides the default `output/run-<thread_id>` directory.
 
+### Optional Streamlit UI (`feat/streamlit-ui` branch)
+
+An optional local web UI sits on top of the same LangGraph `step_graph` runner and `MemorySaver` checkpointer:
+
+```powershell
+pip install -r requirements-ui.txt
+$env:PYTHONPATH='src'
+streamlit run src/scout/app.py
+```
+
 ## Architecture & Evaluation Mapping
 
 See [docs/graph.md](docs/graph.md) for the live Mermaid diagram generated via `graph.get_graph().draw_mermaid()`.
