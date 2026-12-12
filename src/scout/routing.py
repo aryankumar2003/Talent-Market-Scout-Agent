@@ -21,6 +21,7 @@ MAX_CLARIFICATION_ROUNDS = 2
 MIN_RELEVANT_POSTINGS = 30
 MAX_BROADEN_RETRIES = 2
 EXTRACT_BATCH_SIZE = 40
+MAX_BRIEF_VERIFY_RETRIES = 1
 
 
 def route_clarity(state: ScoutState) -> Literal["ask_user", "clear"]:
@@ -89,3 +90,12 @@ def fan_out_batches(
         )
         for idx in range(num_batches)
     ]
+
+
+def route_brief_valid(state: ScoutState) -> Literal["rewrite", "render"]:
+    """Route to `rewrite` at most once when verification finds ungrounded numbers."""
+    feedback = state.get("brief_verify_feedback")
+    attempts = state.get("brief_verify_attempts", 0)
+    if feedback and attempts <= MAX_BRIEF_VERIFY_RETRIES:
+        return "rewrite"
+    return "render"

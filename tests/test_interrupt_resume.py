@@ -31,10 +31,14 @@ from scout.graph import build_graph
 from scout.llm import create_chat_model, invoke_structured
 from scout.schemas import (
     BatchExtractionOutput,
+    BriefDraft,
+    HiringOutlook,
     HiringRequest,
+    Insight,
     IntakeAssessment,
     MergedRequestUpdate,
     PostingFacts,
+    Recommendation,
     RelevanceBatchOutput,
     ResolvedRequest,
     SearchPlanDraft,
@@ -82,6 +86,36 @@ class StubChatModel:
                 )
             if schema is SkillClusterMap:
                 return SkillClusterMap(clusters=[])
+            if schema is BriefDraft:
+                raw = str(messages[-1].content).split("Computed Facts Sheet:\n", 1)[1]
+                sheet = json.loads(raw.split("\n\nPREVIOUS", 1)[0])
+                st = sheet["stats"]
+                return BriefDraft(
+                    summary=f"{st['relevant_count']} relevant postings found.",
+                    insights=[
+                        Insight(
+                            metric_key="demand_volume",
+                            claim=f"{st['relevant_count']} relevant postings analysed.",
+                            confidence=st["metric_confidence"]["demand_volume"],
+                            n_postings=st["metric_n"]["demand_volume"],
+                            evidence_ids=st["metric_evidence"]["demand_volume"][:3],
+                        )
+                    ],
+                    recommendations=Recommendation(
+                        suggested_job_title=sheet["role"],
+                        salary_band=f"{st['currency']} {round(st['salary_median']):,}"
+                        if st.get("salary_median")
+                        else "Not disclosed",
+                        top_skills=[s["name"] for s in st["top_skills"][:3]],
+                    ),
+                    hiring_outlook=HiringOutlook(
+                        label="Competitive",
+                        reason=(
+                            f"{st['relevant_count']} postings across "
+                            f"{st['distinct_employers']} employers."
+                        ),
+                    ),
+                )
             return self._handler(schema, messages)
 
         return RunnableLambda(_invoke)

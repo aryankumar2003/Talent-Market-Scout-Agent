@@ -387,6 +387,15 @@ class RunNotes(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class BriefDraft(BaseModel):
+    """Structured LLM output for brief narrative fields before deterministic RunNotes."""
+
+    summary: str = Field(..., min_length=1)
+    insights: list[Insight] = Field(default_factory=list)
+    recommendations: Recommendation
+    hiring_outlook: HiringOutlook
+
+
 class Brief(BaseModel):
     """Final talent market brief rendered to JSON and Markdown."""
 

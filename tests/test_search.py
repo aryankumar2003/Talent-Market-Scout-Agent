@@ -23,12 +23,16 @@ from scout.graph import build_graph
 from scout.nodes.search import MAX_TOOL_CALLS_PER_ROUND, fetch_node, filter_relevance_node
 from scout.schemas import (
     BatchExtractionOutput,
+    BriefDraft,
     BroadenLocationProposal,
     BroadenTitlesProposal,
+    HiringOutlook,
     HiringRequest,
+    Insight,
     IntakeAssessment,
     Posting,
     PostingFacts,
+    Recommendation,
     RelevanceBatchOutput,
     ResolvedRequest,
     SearchPlan,
@@ -137,6 +141,36 @@ def _make_structured_handler(
             )
         if schema is SkillClusterMap:
             return SkillClusterMap(clusters=[])
+        if schema is BriefDraft:
+            raw = str(messages[-1].content).split("Computed Facts Sheet:\n", 1)[1]
+            sheet = json.loads(raw.split("\n\nPREVIOUS", 1)[0])
+            st = sheet["stats"]
+            return BriefDraft(
+                summary=f"{st['relevant_count']} relevant postings analysed.",
+                insights=[
+                    Insight(
+                        metric_key="demand_volume",
+                        claim=f"{st['relevant_count']} relevant postings found.",
+                        confidence=st["metric_confidence"]["demand_volume"],
+                        n_postings=st["metric_n"]["demand_volume"],
+                        evidence_ids=st["metric_evidence"]["demand_volume"][:3],
+                    )
+                ],
+                recommendations=Recommendation(
+                    suggested_job_title=sheet["role"],
+                    salary_band=f"{st['currency']} {round(st['salary_median']):,}"
+                    if st.get("salary_median")
+                    else "Not disclosed",
+                    top_skills=[s["name"] for s in st["top_skills"][:3]],
+                ),
+                hiring_outlook=HiringOutlook(
+                    label="Hard to fill" if st["relevant_count"] < 10 else "Competitive",
+                    reason=(
+                        f"Thin evidence with {st['relevant_count']} postings and "
+                        f"{st['distinct_employers']} employers."
+                    ),
+                ),
+            )
         raise AssertionError(f"Unexpected schema: {schema}")
 
     return _handler

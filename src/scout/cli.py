@@ -11,10 +11,10 @@ Why it exists: Provides the sole user-facing interface required by the assessmen
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import uuid
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from langgraph.types import Command
@@ -62,6 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--thread-id",
         default=None,
         help="Optional LangGraph thread ID (defaults to a generated UUID).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Optional directory to write brief.json and brief.md.",
     )
     return parser
 
@@ -133,25 +138,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\nInterrupted by user.", file=sys.stderr)
         return 130
 
-    resolved = result.get("resolved_request")
-    if resolved is not None:
-        print("\nResolved request:")
-        print(json.dumps(resolved.model_dump(mode="json"), indent=2))
-    raw_postings = result.get("raw_postings", {})
-    relevant_ids = result.get("relevant_ids", [])
-    if raw_postings or relevant_ids:
-        print(
-            f"\nSearch summary: fetched={len(raw_postings)}, "
-            f"relevant={len(relevant_ids)}, "
-            f"retries={result.get('retry_count', 0)}"
-        )
-    stats = result.get("stats")
-    if stats is not None:
-        print(
-            f"Stats: analysed={stats.analysed_count}, "
-            f"median_salary={stats.salary_median} {stats.currency}, "
-            f"top_skills={[s.name for s in stats.top_skills[:5]]}"
-        )
+    brief_md = result.get("brief_markdown")
+    brief_json = result.get("brief_json")
+    if brief_md:
+        print("\n" + brief_md)
+    if args.output_dir and brief_md and brief_json:
+        out_dir = Path(args.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "brief.json").write_text(brief_json, encoding="utf-8")
+        (out_dir / "brief.md").write_text(brief_md, encoding="utf-8")
+        print(f"Saved brief.json and brief.md to {out_dir}")
     return 0
 
 

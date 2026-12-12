@@ -25,10 +25,14 @@ from scout.graph import build_graph
 from scout.nodes.analysis import aggregate_node, extract_batch_node
 from scout.schemas import (
     BatchExtractionOutput,
+    BriefDraft,
+    HiringOutlook,
     HiringRequest,
+    Insight,
     IntakeAssessment,
     Posting,
     PostingFacts,
+    Recommendation,
     RelevanceBatchOutput,
     ResolvedRequest,
     SearchPlanDraft,
@@ -284,6 +288,34 @@ def test_over_200_postings_fan_out_and_aggregate_end_to_end() -> None:
         if schema is SkillClusterMap:
             cluster_calls += 1
             return SkillClusterMap(clusters=[])
+        if schema is BriefDraft:
+            raw = str(messages[-1].content).split("Computed Facts Sheet:\n", 1)[1]
+            sheet = json.loads(raw.split("\n\nPREVIOUS", 1)[0])
+            st = sheet["stats"]
+            return BriefDraft(
+                summary=f"{st['relevant_count']} relevant postings analysed.",
+                insights=[
+                    Insight(
+                        metric_key="demand_volume",
+                        claim=f"{st['relevant_count']} relevant postings found.",
+                        confidence=st["metric_confidence"]["demand_volume"],
+                        n_postings=st["metric_n"]["demand_volume"],
+                        evidence_ids=st["metric_evidence"]["demand_volume"][:3],
+                    )
+                ],
+                recommendations=Recommendation(
+                    suggested_job_title=sheet["role"],
+                    salary_band=f"{st['currency']} {round(st['salary_median']):,}",
+                    top_skills=[s["name"] for s in st["top_skills"][:3]],
+                ),
+                hiring_outlook=HiringOutlook(
+                    label="Competitive",
+                    reason=(
+                        f"{st['relevant_count']} postings across "
+                        f"{st['distinct_employers']} employers."
+                    ),
+                ),
+            )
         raise AssertionError(f"Unexpected schema: {schema}")
 
     stub = AnalysisStubLLM(handler, pages_to_fetch=5)

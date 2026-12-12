@@ -14,10 +14,12 @@ from langgraph.types import Send
 
 from scout.routing import (
     EXTRACT_BATCH_SIZE,
+    MAX_BRIEF_VERIFY_RETRIES,
     MAX_BROADEN_RETRIES,
     MAX_CLARIFICATION_ROUNDS,
     MIN_RELEVANT_POSTINGS,
     fan_out_batches,
+    route_brief_valid,
     route_clarity,
     route_enough,
 )
@@ -120,3 +122,23 @@ def test_fan_out_batches_routes_empty_to_aggregate_and_splits_above_200() -> Non
     assert all(isinstance(item, Send) and item.node == "extract_batch" for item in sends)
     batch_sizes = [len(item.arg["postings"]) for item in sends]
     assert batch_sizes == [40, 40, 40, 40, 40, 10]
+
+
+@pytest.mark.parametrize(
+    ("feedback", "attempts", "expected"),
+    [
+        (None, 0, "render"),
+        ("Mismatch found", 1, "rewrite"),
+        ("Still mismatched", MAX_BRIEF_VERIFY_RETRIES + 1, "render"),
+    ],
+)
+def test_route_brief_valid(
+    feedback: str | None,
+    attempts: int,
+    expected: str,
+) -> None:
+    state: ScoutState = {
+        "brief_verify_feedback": feedback,
+        "brief_verify_attempts": attempts,
+    }
+    assert route_brief_valid(state) == expected

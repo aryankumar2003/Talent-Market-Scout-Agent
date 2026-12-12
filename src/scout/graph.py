@@ -20,6 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from scout.config import Settings, load_settings
 from scout.llm import create_chat_model
 from scout.nodes.analysis import aggregate_node, dispatch_node, extract_batch_node
+from scout.nodes.brief import render_node, verify_brief_node, write_brief_node
 from scout.nodes.intake import (
     ask_user_node,
     assess_request_node,
@@ -36,6 +37,7 @@ from scout.nodes.search import (
 from scout.routing import (
     EXTRACT_BATCH_SIZE,
     fan_out_batches,
+    route_brief_valid,
     route_clarity,
     route_enough,
 )
@@ -111,6 +113,12 @@ def build_graph(
         "aggregate",
         partial(aggregate_node, llm=strong, fallback_llm=fallback),
     )
+    builder.add_node(
+        "write_brief",
+        partial(write_brief_node, llm=strong, fallback_llm=fallback),
+    )
+    builder.add_node("verify_brief", verify_brief_node)
+    builder.add_node("render", render_node)
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "assess_request")
@@ -144,7 +152,17 @@ def build_graph(
         ["extract_batch", "aggregate"],
     )
     builder.add_edge("extract_batch", "aggregate")
-    builder.add_edge("aggregate", END)
+    builder.add_edge("aggregate", "write_brief")
+    builder.add_edge("write_brief", "verify_brief")
+    builder.add_conditional_edges(
+        "verify_brief",
+        route_brief_valid,
+        {
+            "rewrite": "write_brief",
+            "render": "render",
+        },
+    )
+    builder.add_edge("render", END)
 
     saver = checkpointer if checkpointer is not None else MemorySaver()
     return builder.compile(checkpointer=saver)

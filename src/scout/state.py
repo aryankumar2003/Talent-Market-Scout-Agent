@@ -72,6 +72,10 @@ class ScoutState(TypedDict, total=False):
     brief_verify_attempts: int
     # Specific numeric mismatch feedback passed into a brief retry (overwrite).
     brief_verify_feedback: str | None
+    # Rendered JSON string of the final brief (overwrite).
+    brief_json: str | None
+    # Rendered Markdown string of the final brief (overwrite).
+    brief_markdown: str | None
     # Explicit assumptions and search-broadening notes shown in RunNotes (append via operator.add).
     assumptions: Annotated[list[str], operator.add]
     # Recoverable tool or LLM error messages recorded in RunNotes (append via operator.add).
