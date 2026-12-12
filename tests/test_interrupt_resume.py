@@ -13,16 +13,20 @@ deterministically before adding search and analysis nodes.
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+import pytest
+from langchain_anthropic import ChatAnthropic
 from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from pydantic import BaseModel
 
 from scout.cli import run_session
+from scout.config import Settings
 from scout.graph import build_graph
-from scout.llm import invoke_structured
+from scout.llm import create_chat_model, invoke_structured
 from scout.schemas import (
     HiringRequest,
     IntakeAssessment,
@@ -312,3 +316,39 @@ def test_invoke_structured_uses_fallback_on_malformed_output() -> None:
     )
     assert out.is_clear is True
     assert out.resolved is not None and out.resolved.country == "us"
+
+
+def test_create_chat_model_supports_anthropic_and_validates_key(tmp_path: Path) -> None:
+    cfg = Settings(
+        llm_provider="anthropic",
+        model_fast="claude-haiku-test",
+        model_strong="claude-sonnet-test",
+        anthropic_api_key="test-anthropic-key",
+        google_api_key=None,
+        adzuna_app_id=None,
+        adzuna_app_key=None,
+        adzuna_default_country="us",
+        cache_dir=tmp_path,
+        output_dir=tmp_path,
+    )
+    fast = create_chat_model("fast", settings=cfg)
+    strong = create_chat_model("strong", settings=cfg)
+    assert isinstance(fast, ChatAnthropic)
+    assert isinstance(strong, ChatAnthropic)
+    assert fast.model == "claude-haiku-test"
+    assert strong.model == "claude-sonnet-test"
+
+    missing_key_cfg = Settings(
+        llm_provider="anthropic",
+        model_fast="claude-haiku-test",
+        model_strong="claude-sonnet-test",
+        anthropic_api_key=None,
+        google_api_key=None,
+        adzuna_app_id=None,
+        adzuna_app_key=None,
+        adzuna_default_country="us",
+        cache_dir=tmp_path,
+        output_dir=tmp_path,
+    )
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        create_chat_model("fast", settings=missing_key_cfg)

@@ -16,7 +16,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 # Operational defaults that do not hide secrets or model IDs.
-DEFAULT_LLM_PROVIDER = "google_genai"
+DEFAULT_LLM_PROVIDER = "anthropic"
 DEFAULT_ADZUNA_COUNTRY = "us"
 DEFAULT_CACHE_DIR = ".cache"
 DEFAULT_OUTPUT_DIR = "output"
@@ -54,6 +54,7 @@ class Settings:
     llm_provider: str
     model_fast: str | None
     model_strong: str | None
+    anthropic_api_key: str | None
     google_api_key: str | None
     adzuna_app_id: str | None
     adzuna_app_key: str | None
@@ -68,6 +69,8 @@ class Settings:
             missing.append("MODEL_FAST")
         if not self.model_strong:
             missing.append("MODEL_STRONG")
+        if self.llm_provider == "anthropic" and not self.anthropic_api_key:
+            missing.append("ANTHROPIC_API_KEY")
         if self.llm_provider == "google_genai" and not self.google_api_key:
             missing.append("GOOGLE_API_KEY")
         if missing:
@@ -100,6 +103,7 @@ def load_settings(env_file: Path | str | None = None) -> Settings:
         llm_provider=os.getenv("LLM_PROVIDER", DEFAULT_LLM_PROVIDER).strip(),
         model_fast=_clean_optional(os.getenv("MODEL_FAST")),
         model_strong=_clean_optional(os.getenv("MODEL_STRONG")),
+        anthropic_api_key=_clean_optional(os.getenv("ANTHROPIC_API_KEY")),
         google_api_key=_clean_optional(os.getenv("GOOGLE_API_KEY")),
         adzuna_app_id=_clean_optional(os.getenv("ADZUNA_APP_ID")),
         adzuna_app_key=_clean_optional(os.getenv("ADZUNA_APP_KEY")),

@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal, TypeVar
 
+from langchain_anthropic import ChatAnthropic
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
@@ -35,6 +36,14 @@ def create_chat_model(
     cfg = settings or load_settings()
     provider, fast_model, strong_model = cfg.require_llm_config()
     model_name = fast_model if tier == "fast" else strong_model
+
+    if provider == "anthropic":
+        return ChatAnthropic(
+            model=model_name,
+            anthropic_api_key=cfg.anthropic_api_key,
+            temperature=temperature,
+            max_retries=2,
+        )
 
     if provider == "google_genai":
         return ChatGoogleGenerativeAI(

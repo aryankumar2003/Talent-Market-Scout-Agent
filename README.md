@@ -11,7 +11,7 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-Fill in `GOOGLE_API_KEY`, `ADZUNA_APP_ID`, and `ADZUNA_APP_KEY` in `.env` before running live queries.
+Fill in `ANTHROPIC_API_KEY`, `ADZUNA_APP_ID`, and `ADZUNA_APP_KEY` in `.env` before running live queries.
 
 ## Project Status
 
