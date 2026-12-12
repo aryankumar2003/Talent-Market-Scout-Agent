@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets and local environment
+.env
+
+# Agent & scratch notes (Rule 6)
+notes/
+.agent/
+.agents/
+.cache/
+
+# Documents / assessment PDFs (except anything under samples/)
+*.pdf
+!samples/
+!samples/**
