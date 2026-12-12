@@ -145,6 +145,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"relevant={len(relevant_ids)}, "
             f"retries={result.get('retry_count', 0)}"
         )
+    stats = result.get("stats")
+    if stats is not None:
+        print(
+            f"Stats: analysed={stats.analysed_count}, "
+            f"median_salary={stats.salary_median} {stats.currency}, "
+            f"top_skills={[s.name for s in stats.top_skills[:5]]}"
+        )
     return 0
 
 

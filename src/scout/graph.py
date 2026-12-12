@@ -1,6 +1,7 @@
 """LangGraph workflow wiring for the Talent Market Scout Agent.
 
-Purpose: Registers graph nodes, conditional edges, and the `MemorySaver` checkpointer.
+Purpose: Registers graph nodes, conditional edges, `Send` batch fan-out, and the
+`MemorySaver` checkpointer.
 Inputs: Optional injected LLM runnables, `JobsClient`, and checkpointer (defaulting
 to env-configured models, `AdzunaClient`, and `MemorySaver`).
 Outputs: Compiled LangGraph `CompiledStateGraph` ready for `invoke` and `Command(resume=...)`.
@@ -18,6 +19,7 @@ from langgraph.graph import END, START, StateGraph
 
 from scout.config import Settings, load_settings
 from scout.llm import create_chat_model
+from scout.nodes.analysis import aggregate_node, dispatch_node, extract_batch_node
 from scout.nodes.intake import (
     ask_user_node,
     assess_request_node,
@@ -31,7 +33,12 @@ from scout.nodes.search import (
     filter_relevance_node,
     plan_search_node,
 )
-from scout.routing import route_clarity, route_enough
+from scout.routing import (
+    EXTRACT_BATCH_SIZE,
+    fan_out_batches,
+    route_clarity,
+    route_enough,
+)
 from scout.state import ScoutState
 from scout.tools.adzuna import AdzunaClient, JobsClient
 
@@ -44,6 +51,7 @@ def build_graph(
     jobs_client: JobsClient | None = None,
     settings: Settings | None = None,
     replay: bool = False,
+    extract_batch_size: int = EXTRACT_BATCH_SIZE,
     checkpointer: BaseCheckpointSaver | None = None,
 ) -> Any:
     """Compile the Talent Market Scout StateGraph with a checkpointer."""
@@ -91,6 +99,18 @@ def build_graph(
         "broaden",
         partial(broaden_node, llm=strong, fallback_llm=fallback),
     )
+    builder.add_node(
+        "dispatch",
+        partial(dispatch_node, batch_size=extract_batch_size),
+    )
+    builder.add_node(
+        "extract_batch",
+        partial(extract_batch_node, llm=fast, fallback_llm=strong),
+    )
+    builder.add_node(
+        "aggregate",
+        partial(aggregate_node, llm=strong, fallback_llm=fallback),
+    )
 
     builder.add_edge(START, "intake")
     builder.add_edge("intake", "assess_request")
@@ -113,10 +133,18 @@ def build_graph(
         route_enough,
         {
             "broaden": "broaden",
-            "enough": END,
+            "enough": "dispatch",
         },
     )
     builder.add_edge("broaden", "fetch")
+
+    builder.add_conditional_edges(
+        "dispatch",
+        partial(fan_out_batches, batch_size=extract_batch_size),
+        ["extract_batch", "aggregate"],
+    )
+    builder.add_edge("extract_batch", "aggregate")
+    builder.add_edge("aggregate", END)
 
     saver = checkpointer if checkpointer is not None else MemorySaver()
     return builder.compile(checkpointer=saver)

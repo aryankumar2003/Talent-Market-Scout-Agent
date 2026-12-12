@@ -2,14 +2,17 @@
 
 Purpose: Evaluates state fields to decide graph transitions without calling any LLM.
 Inputs: Read-only `ScoutState` dictionary.
-Outputs: Route key strings consumed by `StateGraph.add_conditional_edges`.
+Outputs: Route key strings or `Send` dispatches consumed by `StateGraph`.
 Why it exists: Keeps branching decisions deterministic, transparent, and testable
 without mocking an LLM.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Literal
+
+from langgraph.types import Send
 
 from scout.config import SUPPORTED_ADZUNA_COUNTRIES
 from scout.state import ScoutState
@@ -17,6 +20,7 @@ from scout.state import ScoutState
 MAX_CLARIFICATION_ROUNDS = 2
 MIN_RELEVANT_POSTINGS = 30
 MAX_BROADEN_RETRIES = 2
+EXTRACT_BATCH_SIZE = 40
 
 
 def route_clarity(state: ScoutState) -> Literal["ask_user", "clear"]:
@@ -54,3 +58,34 @@ def route_enough(state: ScoutState) -> Literal["broaden", "enough"]:
         return "broaden"
 
     return "enough"
+
+
+def fan_out_batches(
+    state: ScoutState,
+    *,
+    batch_size: int = EXTRACT_BATCH_SIZE,
+) -> list[Send] | Literal["aggregate"]:
+    """Dispatch relevant postings in uniform batches via `Send`, or skip to `aggregate`."""
+    raw_postings = state.get("raw_postings", {})
+    relevant_ids = state.get("relevant_ids", [])
+    postings = [raw_postings[pid] for pid in relevant_ids if pid in raw_postings]
+
+    if not postings:
+        return "aggregate"
+
+    resolved = state.get("resolved_request")
+    role_family = resolved.role_family if resolved is not None else state["request"].role
+    step = max(1, batch_size)
+    num_batches = math.ceil(len(postings) / step)
+
+    return [
+        Send(
+            "extract_batch",
+            {
+                "batch_index": idx,
+                "postings": postings[idx * step : (idx + 1) * step],
+                "role_family": role_family,
+            },
+        )
+        for idx in range(num_batches)
+    ]

@@ -22,15 +22,18 @@ from pydantic import BaseModel
 from scout.graph import build_graph
 from scout.nodes.search import MAX_TOOL_CALLS_PER_ROUND, fetch_node, filter_relevance_node
 from scout.schemas import (
+    BatchExtractionOutput,
     BroadenLocationProposal,
     BroadenTitlesProposal,
     HiringRequest,
     IntakeAssessment,
     Posting,
+    PostingFacts,
     RelevanceBatchOutput,
     ResolvedRequest,
     SearchPlan,
     SearchPlanDraft,
+    SkillClusterMap,
 )
 from scout.state import ScoutState
 from tests.fake_jobs import FakeJobsClient
@@ -116,6 +119,24 @@ def _make_structured_handler(
             )
         if schema is BroadenLocationProposal:
             return BroadenLocationProposal(wider_where="Texas", rationale="City -> State")
+        if schema is BatchExtractionOutput:
+            text = str(messages[-1].content)
+            marker = "Postings:\n"
+            rows = json.loads(text.split(marker, maxsplit=1)[1])
+            return BatchExtractionOutput(
+                items=[
+                    PostingFacts(
+                        id=r["id"],
+                        relevant=True,
+                        raw_skills=["SQL", "Python"],
+                        seniority="mid",
+                        remote_flag="remote",
+                    )
+                    for r in rows
+                ]
+            )
+        if schema is SkillClusterMap:
+            return SkillClusterMap(clusters=[])
         raise AssertionError(f"Unexpected schema: {schema}")
 
     return _handler

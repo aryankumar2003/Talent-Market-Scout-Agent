@@ -30,12 +30,15 @@ from scout.config import Settings
 from scout.graph import build_graph
 from scout.llm import create_chat_model, invoke_structured
 from scout.schemas import (
+    BatchExtractionOutput,
     HiringRequest,
     IntakeAssessment,
     MergedRequestUpdate,
+    PostingFacts,
     RelevanceBatchOutput,
     ResolvedRequest,
     SearchPlanDraft,
+    SkillClusterMap,
 )
 from tests.fake_jobs import FakeJobsClient
 
@@ -61,6 +64,24 @@ class StubChatModel:
                 marker = "Candidate postings:\n"
                 rows = json.loads(text.split(marker, maxsplit=1)[1])
                 return RelevanceBatchOutput(relevant_ids=[r["id"] for r in rows])
+            if schema is BatchExtractionOutput:
+                text = str(messages[-1].content)
+                marker = "Postings:\n"
+                rows = json.loads(text.split(marker, maxsplit=1)[1])
+                return BatchExtractionOutput(
+                    items=[
+                        PostingFacts(
+                            id=r["id"],
+                            relevant=True,
+                            raw_skills=["SQL", "Python"],
+                            seniority="mid",
+                            remote_flag="hybrid",
+                        )
+                        for r in rows
+                    ]
+                )
+            if schema is SkillClusterMap:
+                return SkillClusterMap(clusters=[])
             return self._handler(schema, messages)
 
         return RunnableLambda(_invoke)

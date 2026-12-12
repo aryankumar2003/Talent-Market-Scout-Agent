@@ -10,15 +10,18 @@ Why it exists: Keeps routing rules deterministic and isolated from prompt behavi
 from __future__ import annotations
 
 import pytest
+from langgraph.types import Send
 
 from scout.routing import (
+    EXTRACT_BATCH_SIZE,
     MAX_BROADEN_RETRIES,
     MAX_CLARIFICATION_ROUNDS,
     MIN_RELEVANT_POSTINGS,
+    fan_out_batches,
     route_clarity,
     route_enough,
 )
-from scout.schemas import HiringRequest, IntakeAssessment, ResolvedRequest
+from scout.schemas import HiringRequest, IntakeAssessment, Posting, ResolvedRequest
 from scout.state import ScoutState
 
 
@@ -95,3 +98,25 @@ def test_route_enough(
         "retry_count": retry_count,
     }
     assert route_enough(state) == expected
+
+
+def test_fan_out_batches_routes_empty_to_aggregate_and_splits_above_200() -> None:
+    empty_state: ScoutState = {
+        "request": HiringRequest(role="Data Analyst", location="Austin, TX"),
+        "raw_postings": {},
+        "relevant_ids": [],
+    }
+    assert fan_out_batches(empty_state) == "aggregate"
+
+    postings = {f"p-{i}": Posting(id=f"p-{i}", title="Data Analyst") for i in range(210)}
+    full_state: ScoutState = {
+        "request": HiringRequest(role="Data Analyst", location="Austin, TX"),
+        "resolved_request": _resolved(country="us", where="Austin, TX"),
+        "raw_postings": postings,
+        "relevant_ids": list(postings.keys()),
+    }
+    sends = fan_out_batches(full_state, batch_size=EXTRACT_BATCH_SIZE)
+    assert isinstance(sends, list)
+    assert all(isinstance(item, Send) and item.node == "extract_batch" for item in sends)
+    batch_sizes = [len(item.arg["postings"]) for item in sends]
+    assert batch_sizes == [40, 40, 40, 40, 40, 10]

@@ -280,6 +280,25 @@ class PostingFacts(BaseModel):
     remote_flag: Literal["remote", "hybrid", "onsite", "unspecified"] = "unspecified"
 
 
+class BatchExtractionOutput(BaseModel):
+    """Structured output returned by `extract_batch` for one batch of postings."""
+
+    items: list[PostingFacts] = Field(default_factory=list)
+
+
+class SkillClusterEntry(BaseModel):
+    """Mapping from one normalized skill term to its canonical cluster label."""
+
+    raw: str = Field(..., min_length=1)
+    canonical: str = Field(..., min_length=1)
+
+
+class SkillClusterMap(BaseModel):
+    """Structured LLM output unifying spelling and phrasing variants across raw skills."""
+
+    clusters: list[SkillClusterEntry] = Field(default_factory=list)
+
+
 class EmployerCount(BaseModel):
     """Posting volume attributed to a single employer."""
 
