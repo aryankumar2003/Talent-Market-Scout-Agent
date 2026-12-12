@@ -10,12 +10,12 @@ Why it exists: Keeps graph state explicit, strongly typed, and separated from no
 from __future__ import annotations
 
 import operator
-import re
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
 
+from scout.analytics.dedupe import merge_postings, posting_signature
 from scout.schemas import (
     Brief,
     ClarificationQA,
@@ -28,60 +28,7 @@ from scout.schemas import (
     Stats,
 )
 
-
-def _normalize_text(value: str | None) -> str:
-    """Lowercase and collapse non-alphanumeric characters for dedupe key matching."""
-    if not value:
-        return ""
-    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
-
-
-def posting_signature(posting: Posting) -> tuple[str, str, str] | None:
-    """Build a normalized (title, company, location) signature for duplicate detection.
-
-    Returns None if both company and location are absent so unrelated anonymous
-    postings sharing only a generic title are not collapsed together.
-    """
-    title = _normalize_text(posting.title)
-    company = _normalize_text(posting.company)
-    location = _normalize_text(posting.location)
-    if not title or (not company and not location):
-        return None
-    return (title, company, location)
-
-
-def merge_postings(
-    existing: dict[str, Posting] | None,
-    incoming: dict[str, Posting] | list[Posting] | None,
-) -> dict[str, Posting]:
-    """Merge incoming postings into state while deduplicating by ID and signature.
-
-    Deduplication order:
-    1. Exact posting ID match against already-stored postings.
-    2. Normalized (title, company, location) signature match to drop reposts across IDs.
-    """
-    merged: dict[str, Posting] = dict(existing or {})
-    seen_signatures: set[tuple[str, str, str]] = set()
-    for posting in merged.values():
-        sig = posting_signature(posting)
-        if sig is not None:
-            seen_signatures.add(sig)
-
-    if not incoming:
-        return merged
-
-    items = incoming.values() if isinstance(incoming, dict) else incoming
-    for posting in items:
-        if posting.id in merged:
-            continue
-        sig = posting_signature(posting)
-        if sig is not None and sig in seen_signatures:
-            continue
-        merged[posting.id] = posting
-        if sig is not None:
-            seen_signatures.add(sig)
-
-    return merged
+__all__ = ["BatchTaskState", "ScoutState", "merge_postings", "posting_signature"]
 
 
 class ScoutState(TypedDict, total=False):
