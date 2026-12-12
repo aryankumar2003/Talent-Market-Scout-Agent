@@ -54,6 +54,8 @@ class ScoutState(TypedDict, total=False):
     retry_count: int
     # Message history for the bounded `fetch` agent-and-tools loop (LangGraph add_messages).
     messages: Annotated[list[AnyMessage], add_messages]
+    # ToolMessage call IDs already ingested by `collect_dedupe` (append via operator.add).
+    processed_tool_call_ids: Annotated[list[str], operator.add]
     # Deduplicated map of posting ID -> Posting accumulated across fetches (merge_postings).
     raw_postings: Annotated[dict[str, Posting], merge_postings]
     # IDs of postings marked relevant by the fast title-level filter (overwrite).

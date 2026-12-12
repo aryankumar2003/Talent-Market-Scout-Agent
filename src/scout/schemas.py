@@ -106,6 +106,33 @@ class SearchPlan(BaseModel):
     seniority: str | None = None
 
 
+class SearchPlanDraft(BaseModel):
+    """Structured LLM proposal for search title variants and recency window."""
+
+    title_variants: list[str] = Field(..., min_length=1, max_length=5)
+    max_days_old: int = Field(default=30, ge=1, le=90)
+    target_postings: int = Field(default=60, ge=30, le=300)
+
+
+class RelevanceBatchOutput(BaseModel):
+    """Structured fast-LLM output listing posting IDs that match the target role."""
+
+    relevant_ids: list[str] = Field(default_factory=list)
+
+
+class BroadenTitlesProposal(BaseModel):
+    """Structured LLM proposal adding broader title synonyms on broaden retry 1."""
+
+    extra_title_variants: list[str] = Field(..., min_length=1, max_length=5)
+
+
+class BroadenLocationProposal(BaseModel):
+    """Structured LLM proposal widening `where` (city -> region -> country) on retry 2."""
+
+    wider_where: str = Field(..., min_length=1)
+    rationale: str = Field(default="")
+
+
 def _strip_utm_source(url: str | None) -> str | None:
     """Remove Adzuna's utm_source query param (which echoes app_id) before storing URLs."""
     if not url:

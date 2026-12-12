@@ -11,7 +11,13 @@ from __future__ import annotations
 
 import pytest
 
-from scout.routing import MAX_CLARIFICATION_ROUNDS, route_clarity
+from scout.routing import (
+    MAX_BROADEN_RETRIES,
+    MAX_CLARIFICATION_ROUNDS,
+    MIN_RELEVANT_POSTINGS,
+    route_clarity,
+    route_enough,
+)
 from scout.schemas import HiringRequest, IntakeAssessment, ResolvedRequest
 from scout.state import ScoutState
 
@@ -66,3 +72,26 @@ def test_route_clarity_handles_missing_assessment() -> None:
         "clarification_round": 0,
     }
     assert route_clarity(state) == "ask_user"
+
+
+@pytest.mark.parametrize(
+    ("relevant_count", "retry_count", "expected"),
+    [
+        (0, 0, "broaden"),
+        (MIN_RELEVANT_POSTINGS - 1, 0, "broaden"),
+        (MIN_RELEVANT_POSTINGS - 1, 1, "broaden"),
+        (MIN_RELEVANT_POSTINGS - 1, MAX_BROADEN_RETRIES, "enough"),
+        (MIN_RELEVANT_POSTINGS, 0, "enough"),
+        (45, 1, "enough"),
+    ],
+)
+def test_route_enough(
+    relevant_count: int,
+    retry_count: int,
+    expected: str,
+) -> None:
+    state: ScoutState = {
+        "relevant_ids": [f"id-{i}" for i in range(relevant_count)],
+        "retry_count": retry_count,
+    }
+    assert route_enough(state) == expected

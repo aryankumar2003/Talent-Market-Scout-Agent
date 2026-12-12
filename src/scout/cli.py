@@ -109,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    load_settings()
+    settings = load_settings()
     request = HiringRequest(
         role=args.role,
         location=args.location,
@@ -119,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     try:
-        graph = build_graph()
+        graph = build_graph(settings=settings, replay=args.replay)
         result = run_session(
             graph,
             request,
@@ -137,6 +137,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if resolved is not None:
         print("\nResolved request:")
         print(json.dumps(resolved.model_dump(mode="json"), indent=2))
+    raw_postings = result.get("raw_postings", {})
+    relevant_ids = result.get("relevant_ids", [])
+    if raw_postings or relevant_ids:
+        print(
+            f"\nSearch summary: fetched={len(raw_postings)}, "
+            f"relevant={len(relevant_ids)}, "
+            f"retries={result.get('retry_count', 0)}"
+        )
     return 0
 
 

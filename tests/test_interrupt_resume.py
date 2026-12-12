@@ -12,12 +12,14 @@ deterministically before adding search and analysis nodes.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from langchain_anthropic import ChatAnthropic
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -31,12 +33,15 @@ from scout.schemas import (
     HiringRequest,
     IntakeAssessment,
     MergedRequestUpdate,
+    RelevanceBatchOutput,
     ResolvedRequest,
+    SearchPlanDraft,
 )
+from tests.fake_jobs import FakeJobsClient
 
 
 class StubChatModel:
-    """Minimal chat-model stub supporting `.with_structured_output(schema)`."""
+    """Minimal chat-model stub supporting `.with_structured_output()` and `.bind_tools()`."""
 
     def __init__(self, handler: Callable[[type[BaseModel], list[Any]], Any]) -> None:
         self._handler = handler
@@ -45,7 +50,35 @@ class StubChatModel:
     def with_structured_output(self, schema: type[BaseModel]) -> RunnableLambda:
         def _invoke(messages: list[Any]) -> Any:
             self.calls.append(schema)
+            if schema is SearchPlanDraft:
+                return SearchPlanDraft(
+                    title_variants=["Target Role"],
+                    max_days_old=30,
+                    target_postings=60,
+                )
+            if schema is RelevanceBatchOutput:
+                text = str(messages[-1].content)
+                marker = "Candidate postings:\n"
+                rows = json.loads(text.split(marker, maxsplit=1)[1])
+                return RelevanceBatchOutput(relevant_ids=[r["id"] for r in rows])
             return self._handler(schema, messages)
+
+        return RunnableLambda(_invoke)
+
+    def bind_tools(self, tools: list[Any]) -> RunnableLambda:
+        def _invoke(messages: list[Any]) -> AIMessage:
+            if any(isinstance(m, ToolMessage) for m in messages):
+                return AIMessage(content="Done.")
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "stub-search-1",
+                        "name": "search_jobs",
+                        "args": {"what": "Target Role", "page": 1, "max_days_old": 30},
+                    }
+                ],
+            )
 
         return RunnableLambda(_invoke)
 
@@ -67,7 +100,12 @@ def test_clear_request_skips_pause() -> None:
         )
 
     stub = StubChatModel(handler)
-    graph = build_graph(strong_llm=stub, checkpointer=MemorySaver())
+    graph = build_graph(
+        strong_llm=stub,
+        fast_llm=stub,
+        jobs_client=FakeJobsClient("500_plus"),
+        checkpointer=MemorySaver(),
+    )
     config = {"configurable": {"thread_id": "clear-run"}}
 
     result = graph.invoke(
@@ -79,7 +117,7 @@ def test_clear_request_skips_pause() -> None:
     assert result["clarification_round"] == 0
     assert result["resolved_request"].country == "in"
     assert result["resolved_request"].where == "Bangalore"
-    assert len(stub.calls) == 1
+    assert stub.calls.count(IntakeAssessment) == 1
 
 
 def test_ambiguous_request_pauses_and_resumes_from_ask_user() -> None:
@@ -122,7 +160,12 @@ def test_ambiguous_request_pauses_and_resumes_from_ask_user() -> None:
         )
 
     stub = StubChatModel(handler)
-    graph = build_graph(strong_llm=stub, checkpointer=MemorySaver())
+    graph = build_graph(
+        strong_llm=stub,
+        fast_llm=stub,
+        jobs_client=FakeJobsClient("500_plus"),
+        checkpointer=MemorySaver(),
+    )
     config = {"configurable": {"thread_id": "ambiguous-run"}}
 
     paused = graph.invoke(
@@ -166,7 +209,12 @@ def test_vague_answers_cap_at_two_rounds_and_record_assumption() -> None:
         )
 
     stub = StubChatModel(handler)
-    graph = build_graph(strong_llm=stub, checkpointer=MemorySaver())
+    graph = build_graph(
+        strong_llm=stub,
+        fast_llm=stub,
+        jobs_client=FakeJobsClient("500_plus"),
+        checkpointer=MemorySaver(),
+    )
     config = {"configurable": {"thread_id": "vague-loop"}}
 
     state = graph.invoke(
@@ -226,7 +274,13 @@ def test_unsupported_country_guard_forces_clarification() -> None:
             assumptions=[],
         )
 
-    graph = build_graph(strong_llm=StubChatModel(handler), checkpointer=MemorySaver())
+    stub = StubChatModel(handler)
+    graph = build_graph(
+        strong_llm=stub,
+        fast_llm=stub,
+        jobs_client=FakeJobsClient("500_plus"),
+        checkpointer=MemorySaver(),
+    )
     config = {"configurable": {"thread_id": "country-guard"}}
 
     paused = graph.invoke(
@@ -271,7 +325,13 @@ def test_cli_run_session_resumes_interrupt_on_same_thread() -> None:
             updated_request=HiringRequest(role="Civil Engineer", location="Dallas, TX"),
         )
 
-    graph = build_graph(strong_llm=StubChatModel(handler), checkpointer=MemorySaver())
+    stub = StubChatModel(handler)
+    graph = build_graph(
+        strong_llm=stub,
+        fast_llm=stub,
+        jobs_client=FakeJobsClient("500_plus"),
+        checkpointer=MemorySaver(),
+    )
     printed: list[str] = []
     answers = iter(["Civil Engineer in Dallas"])
 

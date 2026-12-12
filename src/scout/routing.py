@@ -15,6 +15,8 @@ from scout.config import SUPPORTED_ADZUNA_COUNTRIES
 from scout.state import ScoutState
 
 MAX_CLARIFICATION_ROUNDS = 2
+MIN_RELEVANT_POSTINGS = 30
+MAX_BROADEN_RETRIES = 2
 
 
 def route_clarity(state: ScoutState) -> Literal["ask_user", "clear"]:
@@ -38,3 +40,17 @@ def route_clarity(state: ScoutState) -> Literal["ask_user", "clear"]:
         return "clear"
 
     return "ask_user"
+
+
+def route_enough(state: ScoutState) -> Literal["broaden", "enough"]:
+    """Route to `broaden` if relevant postings < 30 and retries < 2, else `enough`.
+
+    Depends strictly on `(relevant_count, retry_count)` with zero LLM involvement.
+    """
+    relevant_count = len(state.get("relevant_ids", []))
+    retry_count = state.get("retry_count", 0)
+
+    if relevant_count < MIN_RELEVANT_POSTINGS and retry_count < MAX_BROADEN_RETRIES:
+        return "broaden"
+
+    return "enough"
