@@ -437,6 +437,7 @@ def verify_brief_node(state: ScoutState) -> dict[str, Any]:
             expected_n = stats.metric_n[key]
             expected_conf = stats.metric_confidence[key]
             allowed_ev = set(stats.metric_evidence.get(key, []))
+            raw_ids = set(state.get("raw_postings", {}).keys())
             if insight.n_postings != expected_n:
                 failing_fields.add("insights")
                 issues.append(
@@ -452,6 +453,13 @@ def verify_brief_node(state: ScoutState) -> dict[str, Any]:
             ):
                 failing_fields.add("insights")
                 issues.append(f"Insight[{idx}] ({key}) has invalid or empty evidence_ids.")
+            elif not allowed_ev and insight.evidence_ids and not set(
+                insight.evidence_ids
+            ).issubset(raw_ids):
+                failing_fields.add("insights")
+                issues.append(
+                    f"Insight[{idx}] ({key}) cites fabricated evidence_ids."
+                )
             bad_claim = _find_ungrounded_numbers(insight.claim, allowed)
             if bad_claim:
                 failing_fields.add("insights")

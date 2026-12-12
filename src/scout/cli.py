@@ -1,11 +1,12 @@
 """Command-line interface for the Talent Market Scout Agent.
 
-Purpose: Parses hiring-request flags, invokes the compiled LangGraph workflow, detects
-human-in-the-loop interrupts, collects user answers, and resumes on the same thread.
-Inputs: CLI flags (`--role`, `--location`, optional constraints, `--replay`, `--verbose`)
-and interactive stdin answers when clarification interrupts occur.
-Outputs: Console status, clarification prompts, and final resolved output / brief.
-Why it exists: Provides the sole user-facing interface required by the assessment.
+Purpose: Parses hiring-request flags, streams the compiled LangGraph workflow with live
+routing output, handles HITL `interrupt()` pauses, and writes `brief.json`, `brief.md`,
+and `trace.md` per run.
+Inputs: CLI flags (`--role`, `--location`, optional constraints, `--replay`, `--verbose`,
+`--output-dir`) and interactive stdin answers when clarification interrupts occur.
+Outputs: Console Markdown brief, live verbose routing logs, and `trace.md` / `brief.*` files.
+Why it exists: Provides the sole user-facing interface and run audit trail.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from langgraph.types import Command
 
 from scout.config import load_settings
 from scout.graph import build_graph
+from scout.routing import route_brief_valid, route_clarity, route_enough
 from scout.schemas import HiringRequest
 
 
@@ -56,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--verbose",
         action="store_true",
-        help="Print execution trace and routing steps.",
+        help="Stream live node and routing decisions during execution.",
     )
     parser.add_argument(
         "--thread-id",
@@ -66,9 +68,119 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="Optional directory to write brief.json and brief.md.",
+        help="Directory to write brief.json, brief.md, and trace.md (defaults under output/).",
     )
     return parser
+
+
+def _describe_route_after_node(
+    node_name: str,
+    state_snapshot: dict[str, Any],
+) -> str | None:
+    """Compute the human-readable route decision immediately following a router node."""
+    if node_name == "assess_request":
+        decision = route_clarity(state_snapshot)  # type: ignore[arg-type]
+        return f"route_clarity -> {decision}"
+    if node_name == "filter_relevance":
+        decision = route_enough(state_snapshot)  # type: ignore[arg-type]
+        rel = len(state_snapshot.get("relevant_ids", []))
+        retries = state_snapshot.get("retry_count", 0)
+        return f"route_enough -> {decision} (relevant={rel}, retries={retries})"
+    if node_name == "dispatch":
+        rel = len(state_snapshot.get("relevant_ids", []))
+        return "fan_out_batches -> aggregate (0 postings)" if rel == 0 else (
+            f"fan_out_batches -> extract_batch ({rel} postings)"
+        )
+    if node_name == "verify_brief":
+        decision = route_brief_valid(state_snapshot)  # type: ignore[arg-type]
+        return f"route_brief_valid -> {decision}"
+    return None
+
+
+def render_trace_markdown(
+    result: dict[str, Any],
+    route_events: list[str] | None = None,
+    *,
+    thread_id: str | None = None,
+) -> str:
+    """Render an auditable `trace.md` report from final graph state and route events."""
+    req = result.get("request")
+    brief = result.get("brief")
+    role = brief.role if brief is not None else (req.role if req is not None else "unknown")
+    loc = brief.location if brief is not None else (req.location if req is not None else "unknown")
+    status = brief.status if brief is not None else "incomplete"
+
+    events = route_events if route_events else list(result.get("trace", []))
+    assumptions = (
+        list(brief.run_notes.assumptions)
+        if brief is not None
+        else list(result.get("assumptions", []))
+    )
+    errors = (
+        list(brief.run_notes.errors)
+        if brief is not None
+        else list(result.get("errors", []))
+    )
+
+    lines: list[str] = [
+        f"# Run Trace: {role} — {loc}",
+        "",
+        f"- **Thread ID:** `{thread_id or 'n/a'}`",
+        f"- **Final Status:** `{status}`",
+        "",
+        "## Nodes Visited & Routes Taken",
+    ]
+    if events:
+        for idx, item in enumerate(events, start=1):
+            lines.append(f"{idx}. `{item}`")
+    else:
+        lines.append("1. *(no trace events recorded)*")
+
+    lines.extend(
+        [
+            "",
+            "## Retries",
+            f"- **Clarification rounds:** {result.get('clarification_round', 0)}",
+            f"- **Search broaden retries:** {result.get('retry_count', 0)}",
+            f"- **Brief verification retries:** {result.get('brief_verify_attempts', 0)}",
+            "",
+            "## Assumptions",
+        ]
+    )
+    if assumptions:
+        for item in assumptions:
+            lines.append(f"- {item}")
+    else:
+        lines.append("- None")
+
+    lines.extend(["", "## Errors"])
+    if errors:
+        for err in errors:
+            lines.append(f"- {err}")
+    else:
+        lines.append("- None")
+
+    return "\n".join(lines) + "\n"
+
+
+def _write_run_artifacts(
+    output_dir: Path,
+    result: dict[str, Any],
+    route_events: list[str],
+    *,
+    thread_id: str,
+) -> None:
+    """Write `trace.md` (and `brief.json` / `brief.md` when available) to `output_dir`."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    trace_md = render_trace_markdown(result, route_events, thread_id=thread_id)
+    (output_dir / "trace.md").write_text(trace_md, encoding="utf-8")
+
+    brief_json = result.get("brief_json")
+    brief_md = result.get("brief_markdown")
+    if brief_json:
+        (output_dir / "brief.json").write_text(brief_json, encoding="utf-8")
+    if brief_md:
+        (output_dir / "brief.md").write_text(brief_md, encoding="utf-8")
 
 
 def run_session(
@@ -79,15 +191,51 @@ def run_session(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
     verbose: bool = False,
+    output_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run the scout graph to completion, handling any HITL `interrupt()` pauses."""
+    """Stream the scout graph to completion, handling HITL pauses and `trace.md` output."""
     tid = thread_id or str(uuid.uuid4())
     config: dict[str, Any] = {"configurable": {"thread_id": tid}}
+    route_events: list[str] = []
 
-    result: dict[str, Any] = graph.invoke({"request": request}, config=config)
+    def _stream_until_pause_or_end(payload: Any) -> Any | None:
+        pending_interrupt = None
+        for chunk in graph.stream(payload, config=config, stream_mode="updates"):
+            if "__interrupt__" in chunk:
+                pending_interrupt = chunk["__interrupt__"]
+                route_events.append("interrupt:ask_user")
+                if verbose:
+                    output_fn("  [route] pausing at ask_user interrupt")
+                continue
 
-    while result.get("__interrupt__"):
-        interrupt_obj = result["__interrupt__"][0]
+            for node_name, update in chunk.items():
+                if not isinstance(update, dict):
+                    continue
+                node_traces = update.get("trace") or []
+                summary = node_traces[-1] if node_traces else f"node:{node_name}"
+                route_events.append(summary)
+                if verbose:
+                    output_fn(f"  [node] {summary}")
+                    for assumption in update.get("assumptions") or []:
+                        output_fn(f"    [assumption] {assumption}")
+                    for err in update.get("errors") or []:
+                        output_fn(f"    [error] {err}")
+
+                snapshot = dict(graph.get_state(config).values)
+                route_note = _describe_route_after_node(node_name, snapshot)
+                if route_note is not None:
+                    route_events.append(f"route:{route_note}")
+                    if verbose:
+                        output_fn(f"  [route] {route_note}")
+        return pending_interrupt
+
+    if verbose:
+        output_fn(f"Starting run (thread_id={tid})...")
+
+    pending = _stream_until_pause_or_end({"request": request})
+
+    while pending:
+        interrupt_obj = pending[0]
         payload = interrupt_obj.value if isinstance(interrupt_obj.value, dict) else {}
         questions = payload.get("questions", [])
         round_num = payload.get("round", 1)
@@ -99,12 +247,13 @@ def run_session(
             answer = input_fn(f"Answer {idx}: ").strip()
             answers.append(answer)
 
-        result = graph.invoke(Command(resume=answers), config=config)
+        pending = _stream_until_pause_or_end(Command(resume=answers))
 
-    if verbose and result.get("trace"):
-        output_fn("\nTrace:")
-        for entry in result["trace"]:
-            output_fn(f"  - {entry}")
+    result = dict(graph.get_state(config).values)
+    result["_route_events"] = route_events
+
+    if output_dir is not None:
+        _write_run_artifacts(output_dir, result, route_events, thread_id=tid)
 
     return result
 
@@ -114,22 +263,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    role = args.role.strip()
+    location = args.location.strip()
+    if not role or not location:
+        print("Configuration error: --role and --location must be non-empty.", file=sys.stderr)
+        return 2
+
     settings = load_settings()
     request = HiringRequest(
-        role=args.role,
-        location=args.location,
+        role=role,
+        location=location,
         seniority=args.seniority,
         remote_preference=args.remote,
         currency=args.currency,
     )
+
+    tid = args.thread_id or str(uuid.uuid4())
+    out_dir = Path(args.output_dir) if args.output_dir else settings.output_dir / f"run-{tid[:8]}"
 
     try:
         graph = build_graph(settings=settings, replay=args.replay)
         result = run_session(
             graph,
             request,
-            thread_id=args.thread_id,
+            thread_id=tid,
             verbose=args.verbose,
+            output_dir=out_dir,
         )
     except ValueError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
@@ -139,15 +298,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 130
 
     brief_md = result.get("brief_markdown")
-    brief_json = result.get("brief_json")
     if brief_md:
         print("\n" + brief_md)
-    if args.output_dir and brief_md and brief_json:
-        out_dir = Path(args.output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "brief.json").write_text(brief_json, encoding="utf-8")
-        (out_dir / "brief.md").write_text(brief_md, encoding="utf-8")
-        print(f"Saved brief.json and brief.md to {out_dir}")
+    print(f"Saved run artifacts (trace.md, brief.json, brief.md) to {out_dir}")
     return 0
 
 

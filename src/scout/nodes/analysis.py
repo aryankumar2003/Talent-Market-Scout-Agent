@@ -114,24 +114,32 @@ def extract_batch_node(
     if not postings:
         return {"posting_facts": [], "trace": [f"node:extract_batch:{batch_index}:size=0"]}
 
-    valid_by_id = _extract_valid_subset(
-        postings,
-        role_family=role_family,
-        llm=llm,
-        fallback_llm=fallback_llm,
-    )
-    missing = [p for p in postings if p.id not in valid_by_id]
-    requeued_count = len(missing)
     errors: list[str] = []
-
-    if missing:
-        retry_valid = _extract_valid_subset(
-            missing,
+    try:
+        valid_by_id = _extract_valid_subset(
+            postings,
             role_family=role_family,
             llm=llm,
             fallback_llm=fallback_llm,
         )
-        valid_by_id.update(retry_valid)
+    except Exception as exc:
+        valid_by_id = {}
+        errors.append(f"Batch {batch_index} extraction failed ({exc}); retrying missing IDs.")
+
+    missing = [p for p in postings if p.id not in valid_by_id]
+    requeued_count = len(missing)
+
+    if missing:
+        try:
+            retry_valid = _extract_valid_subset(
+                missing,
+                role_family=role_family,
+                llm=llm,
+                fallback_llm=fallback_llm,
+            )
+            valid_by_id.update(retry_valid)
+        except Exception as exc:
+            errors.append(f"Batch {batch_index} re-queue failed ({exc}).")
 
     still_missing = [p.id for p in postings if p.id not in valid_by_id]
     if still_missing:

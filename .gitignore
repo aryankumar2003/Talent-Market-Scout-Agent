@@ -15,6 +15,7 @@ notes/
 .agent/
 .agents/
 .cache/
+output/
 
 # Documents / assessment PDFs (except anything under samples/)
 *.pdf

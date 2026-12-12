@@ -167,11 +167,16 @@ def fetch_node(
     emitted: list[BaseMessage] = []
     tool_calls_used = 0
     max_turns = MAX_TOOL_CALLS_PER_ROUND + 2
+    fetch_errors: list[str] = []
 
     for _ in range(max_turns):
         if tool_calls_used >= MAX_TOOL_CALLS_PER_ROUND:
             break
-        ai_message = model_with_tools.invoke(round_messages)
+        try:
+            ai_message = model_with_tools.invoke(round_messages)
+        except Exception as exc:
+            fetch_errors.append(f"Fetch agent LLM call failed: {exc}")
+            break
         round_messages.append(ai_message)
         emitted.append(ai_message)
 
@@ -194,6 +199,7 @@ def fetch_node(
 
     return {
         "messages": emitted,
+        "errors": fetch_errors,
         "trace": [f"node:fetch:retry={retry_count}:tool_calls={tool_calls_used}"],
     }
 
@@ -261,27 +267,37 @@ def filter_relevance_node(
     postings = list(raw_postings.values())
     seen_relevant: set[str] = set()
     relevant_ids: list[str] = []
+    filter_errors: list[str] = []
 
     for start in range(0, len(postings), RELEVANCE_BATCH_SIZE):
         chunk = postings[start : start + RELEVANCE_BATCH_SIZE]
         valid_chunk_ids = {p.id for p in chunk}
-        out = invoke_structured(
-            llm,
-            RelevanceBatchOutput,
-            build_filter_relevance_messages(
-                resolved,
-                chunk,
-                ignore_seniority=ignore_seniority,
-            ),
-            fallback_model=fallback_llm,
-        )
-        for pid in out.relevant_ids:
-            if pid in valid_chunk_ids and pid not in seen_relevant:
+        try:
+            out = invoke_structured(
+                llm,
+                RelevanceBatchOutput,
+                build_filter_relevance_messages(
+                    resolved,
+                    chunk,
+                    ignore_seniority=ignore_seniority,
+                ),
+                fallback_model=fallback_llm,
+            )
+            batch_ids = [pid for pid in out.relevant_ids if pid in valid_chunk_ids]
+        except Exception as exc:
+            filter_errors.append(
+                f"Relevance filter batch failed ({exc}); passed chunk to description extraction."
+            )
+            batch_ids = [p.id for p in chunk]
+
+        for pid in batch_ids:
+            if pid not in seen_relevant:
                 seen_relevant.add(pid)
                 relevant_ids.append(pid)
 
     return {
         "relevant_ids": relevant_ids,
+        "errors": filter_errors,
         "trace": [
             f"node:filter_relevance:total={len(postings)}:relevant={len(relevant_ids)}"
         ],

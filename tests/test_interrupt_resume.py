@@ -401,7 +401,8 @@ def test_cli_run_session_resumes_interrupt_on_same_thread() -> None:
 
     assert result["resolved_request"].role_family == "Civil Engineer"
     assert any("Clarification needed" in line for line in printed)
-    assert any("Trace:" in line for line in printed)
+    assert any("[node]" in line for line in printed)
+    assert any("[route]" in line for line in printed)
 
 
 def test_invoke_structured_uses_fallback_on_malformed_output() -> None:
