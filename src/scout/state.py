@@ -40,6 +40,8 @@ class ScoutState(TypedDict, total=False):
     clarification_round: int
     # Clarifying questions prepared for the next `ask_user` interrupt (overwrite).
     pending_questions: list[str]
+    # Raw user answers returned from `ask_user`'s interrupt for `merge_answers` (overwrite).
+    pending_answers: list[str] | str | None
     # Ordered log of clarifying questions asked and answers given (append via operator.add).
     clarifications: Annotated[list[ClarificationQA], operator.add]
     # Latest structured assessment from `assess_request` (overwrite).

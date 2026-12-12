@@ -88,6 +88,13 @@ class IntakeAssessment(BaseModel):
     resolved: ResolvedRequest | None = None
 
 
+class MergedRequestUpdate(BaseModel):
+    """Structured LLM output folding user clarification answers into HiringRequest."""
+
+    updated_request: HiringRequest
+    assumptions: list[str] = Field(default_factory=list)
+
+
 class SearchPlan(BaseModel):
     """Search parameters generated before invoking the job-fetching loop."""
 
