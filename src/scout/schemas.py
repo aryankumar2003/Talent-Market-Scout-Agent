@@ -11,12 +11,36 @@ pure-Python analytics.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 ConfidenceTag = Literal["High", "Medium", "Low"]
 RemoteOption = Literal["remote", "hybrid", "onsite", "any"]
+
+# Adzuna responses omit a currency field; currency is implied by the country endpoint.
+COUNTRY_TO_CURRENCY: dict[str, str] = {
+    "at": "EUR",
+    "au": "AUD",
+    "be": "EUR",
+    "br": "BRL",
+    "ca": "CAD",
+    "ch": "CHF",
+    "de": "EUR",
+    "es": "EUR",
+    "fr": "EUR",
+    "gb": "GBP",
+    "in": "INR",
+    "it": "EUR",
+    "mx": "MXN",
+    "nl": "EUR",
+    "nz": "NZD",
+    "pl": "PLN",
+    "sg": "SGD",
+    "us": "USD",
+    "za": "ZAR",
+}
 
 
 class HiringRequest(BaseModel):
@@ -75,13 +99,76 @@ class SearchPlan(BaseModel):
     seniority: str | None = None
 
 
+def _strip_utm_source(url: str | None) -> str | None:
+    """Remove Adzuna's utm_source query param (which echoes app_id) before storing URLs."""
+    if not url:
+        return None
+    parsed = urlparse(url)
+    filtered_query = [
+        (k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k != "utm_source"
+    ]
+    return urlunparse(parsed._replace(query=urlencode(filtered_query)))
+
+
+class AdzunaCompanyRaw(BaseModel):
+    """Nested company object returned inside an Adzuna job result."""
+
+    display_name: str | None = None
+
+
+class AdzunaLocationRaw(BaseModel):
+    """Nested location object returned inside an Adzuna job result."""
+
+    display_name: str | None = None
+    area: list[str] = Field(default_factory=list)
+
+
+class AdzunaCategoryRaw(BaseModel):
+    """Nested category object returned inside an Adzuna job result."""
+
+    tag: str | None = None
+    label: str | None = None
+
+
+class AdzunaJobRaw(BaseModel):
+    """Raw Adzuna job item derived from the live API fixture (`adzuna_real_sample.json`)."""
+
+    # Observed live response mixes string IDs ("5955041425") and integer IDs (1712428599).
+    id: str | int
+    title: str
+    description: str = ""
+    created: datetime | None = None
+    company: AdzunaCompanyRaw | None = None
+    location: AdzunaLocationRaw | None = None
+    category: AdzunaCategoryRaw | None = None
+    salary_min: float | None = None
+    salary_max: float | None = None
+    # Observed live response encodes salary_is_predicted as "0" or "1" strings.
+    salary_is_predicted: bool | str | int = False
+    redirect_url: str | None = None
+    contract_type: str | None = None
+    contract_time: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class AdzunaSearchResponseRaw(BaseModel):
+    """Raw Adzuna `/v1/api/jobs/{country}/search/{page}` payload."""
+
+    count: int = 0
+    results: list[AdzunaJobRaw] = Field(default_factory=list)
+
+
 class Posting(BaseModel):
-    """Normalized job posting model (to be verified against live Adzuna fixture in Phase 3)."""
+    """Normalized job posting model derived from the Adzuna search response schema."""
 
     id: str = Field(..., min_length=1)
     title: str
     company: str | None = None
     location: str | None = None
+    location_area: list[str] = Field(default_factory=list)
+    category_tag: str | None = None
+    category_label: str | None = None
     description: str = ""
     created: datetime | None = None
     salary_min: float | None = None
@@ -91,6 +178,62 @@ class Posting(BaseModel):
     redirect_url: str | None = None
     contract_type: str | None = None
     contract_time: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _coerce_id(cls, value: Any) -> str:
+        return str(value).strip()
+
+    @field_validator("salary_is_predicted", mode="before")
+    @classmethod
+    def _coerce_predicted_flag(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"1", "true", "yes"}:
+                return True
+            if normalized in {"0", "false", "no", ""}:
+                return False
+        raise ValueError(f"Invalid salary_is_predicted value: {value!r}")
+
+    @classmethod
+    def from_adzuna(
+        cls,
+        raw: AdzunaJobRaw | dict[str, Any],
+        *,
+        country: str | None = None,
+        currency: str | None = None,
+    ) -> Posting:
+        """Convert a raw Adzuna job result into a normalized `Posting`."""
+        item = raw if isinstance(raw, AdzunaJobRaw) else AdzunaJobRaw.model_validate(raw)
+        resolved_currency = currency or (
+            COUNTRY_TO_CURRENCY.get(country.lower()) if country else None
+        )
+        return cls(
+            id=str(item.id),
+            title=item.title,
+            company=item.company.display_name if item.company else None,
+            location=item.location.display_name if item.location else None,
+            location_area=list(item.location.area) if item.location else [],
+            category_tag=item.category.tag if item.category else None,
+            category_label=item.category.label if item.category else None,
+            description=item.description,
+            created=item.created,
+            salary_min=item.salary_min,
+            salary_max=item.salary_max,
+            salary_is_predicted=item.salary_is_predicted,
+            currency=resolved_currency,
+            redirect_url=_strip_utm_source(item.redirect_url),
+            contract_type=item.contract_type,
+            contract_time=item.contract_time,
+            latitude=item.latitude,
+            longitude=item.longitude,
+        )
 
 
 class PostingFacts(BaseModel):
