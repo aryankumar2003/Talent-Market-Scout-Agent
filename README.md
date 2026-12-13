@@ -1,8 +1,8 @@
 # Talent Market Scout Agent
 
-A human-in-the-loop **LangGraph** and **LangChain** agent that turns a hiring request into an evidence-backed talent market brief using live job postings from the Adzuna API.
+A human-in-the-loop **LangGraph** and **LangChain** agent that turns a hiring request into an evidence-backed talent market brief using live job postings from the Adzuna API, exposed through both a **CLI** and an optional **Streamlit web UI**.
 
-Every number in the final brief (demand volume, employer concentration, posting age, annual compensation percentiles, skill shares, and confidence tags) is computed deterministically in pure Python ([src/scout/analytics/](src/scout/analytics/)) and verified against fetched postings ([verify_brief](src/scout/nodes/brief.py)), while LLMs handle ambiguity detection, tool-calling query selection, per-posting fact extraction, skill synonym clustering, and structured narrative synthesis.
+Every numeric claim in the final brief (demand volume, employer concentration, posting recency, annual compensation percentiles, skill shares, and confidence tags) is computed deterministically in pure Python ([src/scout/analytics/](src/scout/analytics/)) and verified against fetched postings ([verify_brief](src/scout/nodes/brief.py)). LLMs handle ambiguity assessment, tool-calling query selection, per-posting fact extraction, skill synonym clustering, and structured narrative synthesis.
 
 ---
 
@@ -11,9 +11,9 @@ Every number in the final brief (demand volume, employer concentration, posting 
 ```mermaid
 flowchart LR
     subgraph UI["Interfaces (Thin Entrypoints)"]
-        CLI["CLI: src/scout/cli.py\n(--role, --location, --verbose, --replay)"]
-        ST["Optional Streamlit UI: src/scout/app.py\n(feat/streamlit-ui branch)"]
-        RUNNER["Shared Runner: step_graph()\n(stream_mode='updates' + Command resume)"]
+        CLI["CLI: src/scout/cli.py\n(--role, --location, --verbose, --replay, --save-sample)"]
+        ST["Streamlit UI: src/scout/app.py\n(@st.cache_resource + st.session_state)"]
+        RUNNER["Shared Stream Runner: step_graph()\n(stream_mode='updates' + Command resume)"]
         CLI --> RUNNER
         ST --> RUNNER
     end
@@ -62,10 +62,11 @@ flowchart LR
     RUNNER --> OUT
 ```
 
-### Key Architectural Boundaries
-- **LLMs read and write; Python computes and routes:** All conditional branching ([src/scout/routing.py](src/scout/routing.py)) consists of pure functions over state with zero LLM calls. All counts, percentiles, shares, and confidence tags live in [src/scout/analytics/](src/scout/analytics/) with zero LLM or LangGraph imports.
-- **Tool-calling vs. structured output isolation:** `bind_tools` is used exclusively inside `fetch_node`, while `with_structured_output` (using native `method="json_schema"` for Anthropic `ChatAnthropic`) is used everywhere else—never both on the same call.
-- **Lean LLM context via `content_and_artifact`:** `search_jobs` returns only a one-line summary (`fetched=X, new_after_dedupe=Y, total_available=Z`) to the model while full normalized `Posting` records travel inside `ToolMessage.artifact` to `collect_dedupe`.
+### Core Architectural Principles
+- **LLMs read and write; Python computes and routes:** Conditional branching ([src/scout/routing.py](src/scout/routing.py)) uses pure functions over `ScoutState` with zero LLM calls. Every metric and confidence tag is computed in [src/scout/analytics/](src/scout/analytics/) with zero LLM or LangGraph imports.
+- **Tool-calling vs. structured output isolation:** `bind_tools` is used exclusively inside `fetch_node`, while `with_structured_output` (using `method="json_schema"` for Anthropic `ChatAnthropic` and omitting deprecated `temperature` on Claude 5.5 models) is used everywhere else—never both on one call.
+- **Lean LLM context via `content_and_artifact`:** `search_jobs` returns a one-line summary (`fetched=X, new_after_dedupe=Y, total_available=Z`) to the model while normalized `Posting` records travel in `ToolMessage.artifact` for `collect_dedupe` to merge into state.
+- **Shared non-blocking runner (`step_graph`):** Both [src/scout/cli.py](src/scout/cli.py) and [src/scout/app.py](src/scout/app.py) execute `graph.stream(..., stream_mode="updates")` through `step_graph`, ensuring identical live node/route logging and `Command(resume=...)` checkpoint semantics.
 
 ---
 
@@ -105,35 +106,60 @@ flowchart TD
 
 ---
 
-## Pipeline Details
+## Implementation Breakdown (Phases 0–10 & Streamlit UI)
+
+| Phase | Scope | Key Modules & Behavior | Verification |
+| :--- | :--- | :--- | :--- |
+| **0. Scaffold** | Package layout, `.gitignore`, `.env.example`, `pyproject.toml`, pinned `requirements.txt`, settings loader | [src/scout/config.py](src/scout/config.py) (`Settings`, `load_settings`, `SUPPORTED_ADZUNA_COUNTRIES`, credential validators) | `ruff check .`, `pytest` |
+| **1. Schemas & State** | Pydantic v2 domain models, `ScoutState` & `BatchTaskState` with field-level reducers | [src/scout/schemas.py](src/scout/schemas.py), [src/scout/state.py](src/scout/state.py) (`merge_postings`, `add_messages`, `operator.add`) | [tests/test_state_reducers.py](tests/test_state_reducers.py) |
+| **2. Deterministic Analytics** | Deduplication, annual salary math, skill normalization & set counting, confidence thresholds (zero LLM/LangGraph) | [dedupe.py](src/scout/analytics/dedupe.py), [salary.py](src/scout/analytics/salary.py), [skills.py](src/scout/analytics/skills.py), [confidence.py](src/scout/analytics/confidence.py) | [tests/test_analytics.py](tests/test_analytics.py) |
+| **3. Adzuna Tool & Fake Client** | Live Adzuna fixture capture, resilient `AdzunaClient`, `@tool(response_format='content_and_artifact')`, `FakeJobsClient` | [src/scout/tools/adzuna.py](src/scout/tools/adzuna.py), [tests/fake_jobs.py](tests/fake_jobs.py), [adzuna_real_sample.json](tests/fixtures/adzuna_real_sample.json) | [tests/test_adzuna_tool.py](tests/test_adzuna_tool.py) |
+| **4. Intake & HITL Pause** | Provider-agnostic LLM factory, operational clarity + country guard, `interrupt()`-only `ask_user`, 2-round cap | [src/scout/llm.py](src/scout/llm.py), [src/scout/nodes/intake.py](src/scout/nodes/intake.py), [src/scout/routing.py](src/scout/routing.py), [src/scout/prompts/](src/scout/prompts/) | [tests/test_routing.py](tests/test_routing.py), [tests/test_interrupt_resume.py](tests/test_interrupt_resume.py) |
+| **5. Search & Broaden Ladder** | `plan_search`, bounded `bind_tools` fetch loop (max 8 calls/round), artifact merger, title filter, 2-step broaden ladder | [src/scout/nodes/search.py](src/scout/nodes/search.py), [src/scout/prompts/](src/scout/prompts/) (`plan_search`, `fetch_jobs`, `filter_relevance`, `broaden_search`) | [tests/test_search.py](tests/test_search.py) |
+| **6. Parallel `Send` Analysis** | Uniform 40-posting `Send` fan-out, subset ID validation + missing-ID re-queue, 1 skill-clustering call, `Stats` aggregation | [src/scout/nodes/analysis.py](src/scout/nodes/analysis.py), [src/scout/prompts/](src/scout/prompts/) (`extract_batch`, `cluster_skills`) | [tests/test_analysis.py](tests/test_analysis.py) (incl. >200 postings) |
+| **7. Brief & Verification** | Facts sheet builder, `BriefDraft` + Outlook rubric, numeric/evidence check (`verify_brief`) + 1 retry + template repair, JSON/MD render | [src/scout/nodes/brief.py](src/scout/nodes/brief.py), [src/scout/prompts/write_brief.py](src/scout/prompts/write_brief.py) | [tests/test_brief.py](tests/test_brief.py) |
+| **8. Hardening & Traceability** | Fault isolation across LLM/API outages, empty-evidence validation, live `--verbose` routing stream, per-run `trace.md` | [src/scout/cli.py](src/scout/cli.py), hardened `search.py` / `analysis.py` / `brief.py` | [tests/test_edge_cases.py](tests/test_edge_cases.py) |
+| **9. Optional Plan Approval** | Optional second pause before search *(intentionally skipped as unrequested)* | — | — |
+| **10. Samples & Documentation** | Live Claude + Adzuna samples (`--save-sample`), `draw_mermaid()` export, write-up draft, secret/history audit | [samples/](samples/), [docs/graph.md](docs/graph.md), [docs/WRITEUP.md](docs/WRITEUP.md), [README.md](README.md) | Live runs + full audit |
+| **Streamlit UI** | Local browser interface preserving `MemorySaver` via `@st.cache_resource`, HITL clarification form, 4-tab dashboard | [src/scout/app.py](src/scout/app.py), `step_graph` in [cli.py](src/scout/cli.py), [requirements-ui.txt](requirements-ui.txt) | [tests/test_ui.py](tests/test_ui.py) (`AppTest`) |
+
+---
+
+## Stage-by-Stage Technical Details
 
 ### 1. Intake & Human-in-the-Loop Clarification (`src/scout/nodes/intake.py`)
-- **Operational clarity:** A request is treated as clear only when the role maps to one job title family **and** the location resolves to one of the 19 supported Adzuna country codes (`at`, `au`, `be`, `br`, `ca`, `ch`, `de`, `es`, `fr`, `gb`, `in`, `it`, `mx`, `nl`, `nz`, `pl`, `sg`, `us`, `za`) plus a specific `where` query.
-- **Deterministic country guard:** Even if an LLM marks an unsupported country (e.g., `"jp"`) as clear, `_apply_country_guard` overrides `is_clear=False` and prompts for a supported market.
-- **Safe `interrupt()` placement:** LangGraph restarts an interrupted node from line 1 on resume, so `ask_user_node` contains **only** `interrupt({"questions": ..., "round": ...})` with zero LLM calls. Clarification loops back through `route_clarity` and is capped at **2 rounds** (`MAX_CLARIFICATION_ROUNDS = 2`), after which the agent records an assumption and proceeds.
+- **Operational clarity:** A request is clear only when the role maps to one title family **and** the location resolves to one of the 19 supported Adzuna country codes (`at`, `au`, `be`, `br`, `ca`, `ch`, `de`, `es`, `fr`, `gb`, `in`, `it`, `mx`, `nl`, `nz`, `pl`, `sg`, `us`, `za`) plus a specific `where` string.
+- **Deterministic country guard:** `_apply_country_guard` rejects unsupported country codes even if an LLM marks them clear, forcing a clarifying question instead of calling Adzuna with an invalid country.
+- **Clean `interrupt()` boundary:** LangGraph restarts an interrupted node from line 1 on resume, so `ask_user_node` contains **only** `interrupt({"questions": ..., "round": ...})` with zero LLM calls. Clarification loops back through `merge_answers -> assess_request -> route_clarity` and caps at `MAX_CLARIFICATION_ROUNDS = 2`, recording an assumption and proceeding if ambiguity remains.
 
-### 2. Bounded Search & Broadening Ladder (`src/scout/nodes/search.py`, `src/scout/tools/adzuna.py`)
+### 2. Bounded Search & Broaden Ladder (`src/scout/nodes/search.py`, `src/scout/tools/adzuna.py`)
+- **Live Adzuna schema verification:** Captured `tests/fixtures/adzuna_real_sample.json` from a real Adzuna call and derived `AdzunaJobRaw` / `Posting` (`id` coerced from mixed `str | int`; `salary_is_predicted` coerced from `"0"`/`"1"` strings; `currency` inferred via `COUNTRY_TO_CURRENCY`; `utm_source` stripped from `redirect_url`).
 - **Hard caps:** `MAX_TOOL_CALLS_PER_ROUND = 8`, `MAX_PAGES_PER_VARIANT = 6`, `RESULTS_PER_PAGE = 50`.
-- **Deduplication (`analytics/dedupe.py`):** The `raw_postings` reducer (`merge_postings`) deduplicates first by Adzuna `id` (coercing mixed string/integer IDs) and second by normalized `(title, company, location)` signature.
+- **Deduplication (`analytics/dedupe.py`):** `merge_postings` deduplicates first by `id` and second by normalized `(title, company, location)` signature (skipping signature dedupe when both `company` and `location` are absent).
 - **Broaden ladder (`broaden_node`):** Triggered by `route_enough` when `relevant_count < 30` and `retry_count < 2`:
-  - **Retry 1:** Adds LLM-proposed title synonyms, drops seniority constraints, and widens `max_days_old` (e.g., `30 -> 60`).
+  - **Retry 1:** Adds LLM-proposed title synonyms, drops seniority filter, and widens `max_days_old` (`max(days * 2, 60)`).
   - **Retry 2:** Widens `where` geographically (`city -> state/region -> country`) and sets `max_days_old >= 90`.
-  - Every broadening step is appended to `assumptions` so scope changes remain visible in `RunNotes`.
-- **API resilience:** `AdzunaClient` uses `httpx` timeouts, `tenacity` exponential backoff on HTTP `429`, `5xx`, and timeouts, SHA-256 disk caching in `.cache/`, `--replay` offline mode, and secret scrubbing so `app_id` / `app_key` never leak into errors, cache files, or `redirect_url` (`utm_source`).
+  - Every broadening step is appended to `assumptions` so scope changes stay transparent in `RunNotes`.
+- **Resilience:** `AdzunaClient` uses `httpx` timeouts, `tenacity` exponential backoff on HTTP `429`, `5xx`, and timeouts, SHA-256 disk caching in `.cache/`, `--replay` offline mode, and secret redaction on error messages and cached URLs.
 
 ### 3. Parallel Extraction & Deterministic Analytics (`src/scout/nodes/analysis.py`, `src/scout/analytics/`)
-- **Parallel `Send` extraction:** `fan_out_batches` splits relevant postings into uniform 40-posting batches (`EXTRACT_BATCH_SIZE = 40`). Each `extract_batch` worker extracts `relevant`, `raw_skills`, `seniority`, and `remote_flag`, validates returned IDs against its input batch, re-queues any omitted IDs once, and falls back safely if a batch or ID fails persistently.
-- **Skill canonicalization (`analytics/skills.py`):** Lowercases and cleans raw skills while preserving symbolic tech tokens (`c++`, `c#`, `.net`, `node.js`, `ci/cd`), applies `SEED_SKILL_ALIASES` (`postgres -> postgresql`, `js -> javascript`, `k8s -> kubernetes`, etc.), runs **one** post-fan-in LLM clustering call (`SkillClusterMap`) over the top ~80 normalized terms, and counts each canonical skill **at most once per posting** using sets.
-- **Compensation (`analytics/salary.py`):** Uses midpoint `(salary_min + salary_max) / 2` in local currency (no FX conversion), separates `salary_is_predicted=True` estimates into `predicted_only_count`, excludes hourly/monthly values below per-country annual floors (`COUNTRY_ANNUAL_SALARY_FLOOR`) and single outliers above `10x` the median of remaining disclosed postings, and computes `P25`, `median`, `P75`, and `IQR/median`.
+- **Parallel `Send` extraction:** `fan_out_batches` splits relevant postings into uniform 40-posting batches (`EXTRACT_BATCH_SIZE = 40`) via LangGraph `Send` (routing directly to `aggregate` when `relevant_ids` is empty). `extract_batch_node` validates returned `PostingFacts.id` values against its batch, re-queues any missing postings once, and degrades cleanly to fallback facts + `errors` if an ID or batch fails persistently.
+- **Skill canonicalization (`analytics/skills.py`):** Lowercases and cleans raw skills while preserving symbolic tech names (`c++`, `c#`, `.net`, `node.js`, `ci/cd`), applies `SEED_SKILL_ALIASES` (`postgres -> postgresql`, `js -> javascript`, `k8s -> kubernetes`, etc.), makes **one** LLM clustering call (`SkillClusterMap`) over up to 80 top normalized terms, and counts each canonical skill **once per relevant posting** using sets.
+- **Compensation (`analytics/salary.py`):** Uses `(salary_min + salary_max) / 2` in local currency without FX conversion, separates `salary_is_predicted=True` estimates into `predicted_only_count`, excludes non-annual values below `COUNTRY_ANNUAL_SALARY_FLOOR` (e.g., US `$15,000`, GB `£12,000`, IN `₹120,000`) and single outliers above `10x` the median of remaining disclosed values, and computes inclusive `P25`, `median`, `P75`, and `IQR / median`.
 - **Confidence thresholds (`analytics/confidence.py`):**
   - `High`: `n >= 30` and stable (`salary_iqr_over_median <= 0.50` for salary metrics).
-  - `Medium`: `10 <= n < 30`, or `n >= 30` with unstable dispersion (`IQR/median > 0.50`).
+  - `Medium`: `10 <= n < 30`, or `n >= 30` with unstable dispersion (`IQR / median > 0.50`).
   - `Low`: `n < 10`, or `disclosed_count == 0` (including predicted-only salaries).
 
-### 4. Brief Synthesis, Grounding Check & Output (`src/scout/nodes/brief.py`)
-- **Facts sheet & `RunNotes`:** The strong LLM generates only `BriefDraft` (`summary`, `insights`, `recommendations`, `hiring_outlook`) from the computed `Stats` facts sheet, while code assembles `status` and `RunNotes` (clarifications, fetched/relevant/analysed counts, broaden retries, assumptions including demand-only disclosure, and errors).
-- **Zero & thin data:** When `relevant_count == 0`, `write_brief` outputs `status="insufficient_data"` with `hiring_outlook=None` and `recommendations=None`. When `1 <= relevant_count < 10`, all insights carry `Low` confidence and `hiring_outlook.reason` must state the thin evidence.
-- **Verification loop (`verify_brief`):** Extracts numbers (handling commas, `k`/`M` suffixes, and percentage rounding) and checks every insight's `metric_key`, `n_postings`, `confidence`, and `evidence_ids` against `Stats`. On mismatch, it routes back to `write_brief` once with targeted feedback; if mismatches persist after retry, only the failing field(s) are replaced with deterministic facts-sheet templates and a run note is added.
+### 4. Brief Synthesis, Grounding Verification & Output (`src/scout/nodes/brief.py`)
+- **Facts sheet & `RunNotes`:** The strong LLM generates `BriefDraft` (`summary`, `insights`, `recommendations`, `hiring_outlook`) strictly from the computed `Stats` facts sheet, while code assembles `status` and `RunNotes` (clarifications, fetched/relevant/analysed counts, broaden retries, assumptions including `Adzuna captures job-posting demand only; candidate supply was not measured.`, and errors).
+- **Hiring Outlook rubric:** Scores `Favourable`, `Competitive`, or `Hard to fill` from demand signals (`relevant_count`, `distinct_employers`, `top_5_employer_share`, `median_posting_age_days`, `disclosure_share`, `salary_iqr_over_median`, `senior_share`), requiring a one-line reason citing at least two signals.
+- **Zero & thin data:** `relevant_count == 0` short-circuits to `status="insufficient_data"` with `hiring_outlook=None` and `recommendations=None`. Nonzero small samples (`< 10`) tag insights `Low` and require citing thin evidence in the outlook reason.
+- **Verification loop (`verify_brief`):** Extracts numeric tokens (supporting commas, `k`/`M` suffixes, and percentage rounding) and validates every insight's `metric_key`, `n_postings`, `confidence`, and `evidence_ids` against `Stats`. On mismatch, `route_brief_valid` triggers 1 rewrite with feedback; if mismatches persist, failing fields are replaced with deterministic facts-sheet templates and logged in `RunNotes`.
+
+### 5. Optional Streamlit UI (`src/scout/app.py`)
+- **Checkpoint persistence across reruns:** Streamlit re-executes scripts on every interaction, so `get_cached_graph(replay_only)` caches the compiled `StateGraph` and `MemorySaver` via `@st.cache_resource`, while `thread_id`, `pending_interrupt`, `route_events`, and `result` live in `st.session_state`.
+- **Interactive HITL & dashboard:** Streams live `[node]` and `[route]` updates inside `st.status`, renders a `clarification_form` when `pending_interrupt` is active (resuming via `Command(resume=answers)` on the same `thread_id`), and presents 4 tabs: **Brief** (with expandable `evidence_ids` posting details), **Metrics & Postings** (KPIs, top skills, filterable postings table), **Run Notes & Trace**, and **Export** (`brief.json`, `brief.md`, `trace.md` downloads).
 
 ---
 
@@ -142,29 +168,41 @@ flowchart TD
 ```text
 ├── README.md
 ├── .env.example
-├── requirements.txt            # Core CLI & LangGraph dependencies
-├── requirements-ui.txt         # Optional Streamlit UI extension
-├── pyproject.toml              # Pytest & Ruff configuration
+├── .gitignore
+├── pyproject.toml              # Pytest (pythonpath=["src"]) & Ruff (py312, line-length 100)
+├── requirements.txt            # Core CLI, LangGraph, LangChain & Anthropic dependencies
+├── requirements-ui.txt         # Optional Streamlit UI dependencies (-r requirements.txt + streamlit)
 ├── docs/
-│   ├── graph.md                # Mermaid graph exported via draw_mermaid()
-│   └── WRITEUP.md              # Technical write-up draft
+│   ├── graph.md                # Mermaid graph exported via draw_mermaid() + runtime reference
+│   └── WRITEUP.md              # Technical write-up (architecture, HITL, failure modes, next steps)
 ├── samples/
 │   ├── clear_data_analyst_bangalore/
+│   │   ├── request.json
+│   │   ├── brief.json
+│   │   ├── brief.md
+│   │   ├── raw_postings.json
+│   │   └── trace.md
 │   └── ambiguous_engineer_texas/
+│       ├── request.json
+│       ├── clarifications.json
+│       ├── brief.json
+│       ├── brief.md
+│       ├── raw_postings.json
+│       └── trace.md
 ├── src/scout/
 │   ├── config.py               # Typed Settings loaded from .env
 │   ├── schemas.py              # Pydantic v2 domain & Adzuna models
 │   ├── state.py                # ScoutState, BatchTaskState, reducers
 │   ├── routing.py              # Pure conditional edge & Send functions
-│   ├── llm.py                  # Provider-agnostic model factory + retries
-│   ├── graph.py                # StateGraph wiring + MemorySaver
-│   ├── cli.py                  # CLI entrypoint, step_graph, trace.md writer
-│   ├── app.py                  # Optional Streamlit UI (feat/streamlit-ui)
+│   ├── llm.py                  # Provider-agnostic model factory + invoke_structured
+│   ├── graph.py                # StateGraph wiring + MemorySaver (JsonPlusSerializer)
+│   ├── cli.py                  # CLI entrypoint, step_graph, trace.md & sample writers
+│   ├── app.py                  # Streamlit UI over step_graph + @st.cache_resource
 │   ├── tools/adzuna.py         # AdzunaClient, cache/replay, @tool search_jobs
 │   ├── analytics/              # dedupe.py, salary.py, skills.py, confidence.py
 │   ├── nodes/                  # intake.py, search.py, analysis.py, brief.py
 │   └── prompts/                # One prompt module per LLM step
-└── tests/                      # 89 offline unit, integration & UI tests
+└── tests/                      # 89 offline tests + FakeJobsClient + adzuna_real_sample.json
 ```
 
 ---
@@ -178,6 +216,8 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
+*(Optional, for the Streamlit UI: `pip install -r requirements-ui.txt`)*
 
 2. Configure environment variables:
 
@@ -200,7 +240,7 @@ ruff check .
 
 ---
 
-## Running the Samples & CLI Flags
+## Running the CLI, Samples & Streamlit UI
 
 Set `PYTHONPATH=src` before running module commands.
 
@@ -213,7 +253,7 @@ python -m scout.cli --role "Data Analyst" --location "Bangalore" --output-dir sa
 
 Observed live run ([samples/clear_data_analyst_bangalore/](samples/clear_data_analyst_bangalore/)):
 - Resolved immediately (`route_clarity -> clear`, 0 pauses) to `country="in"`, `where="Bangalore"`.
-- Fetched `154` deduplicated postings, filtered `79` relevant, analysed `79` across 2 `Send` batches (`40` + `39`), `8` disclosed salaries (`INR 1,525,000` median, `Low` confidence), and passed `verify_brief` after 1 targeted rewrite.
+- Fetched `154` deduplicated postings, filtered `79` relevant across `2` `Send` batches (`40` + `39`), found `8` disclosed salaries (`INR 1,525,000` median, `Low` confidence), and passed `verify_brief` after 1 targeted rewrite (`route_brief_valid -> rewrite`).
 
 ### Sample 2: Ambiguous Request (`Engineer, Texas`)
 
@@ -223,8 +263,8 @@ python -m scout.cli --role "Engineer" --location "Texas" --output-dir samples/am
 ```
 
 Observed live run ([samples/ambiguous_engineer_texas/](samples/ambiguous_engineer_texas/)):
-- Paused at `ask_user` (`round=1`, 3 targeted questions), resumed on the same `thread_id` with `Command(resume=["Software Engineer", "Austin, TX", ...])`.
-- Fetched `180` deduplicated postings, filtered `163` relevant, analysed `163` across 5 parallel `Send` batches (`40, 40, 40, 40, 3`), excluded `1` non-annual outlier, computed `USD 169,050` median across `32` disclosed postings (`High` confidence), and passed `verify_brief` after 1 rewrite.
+- Paused at `ask_user` (`round=1`, 3 targeted questions) and resumed on the same `thread_id` via `Command(resume=["Software Engineer", "Austin, TX", ...])`, recording clarifications and assumptions in `RunNotes`.
+- Fetched `180` deduplicated postings, filtered `163` relevant across `5` parallel `Send` batches (`40, 40, 40, 40, 3`), excluded `1` non-annual outlier, computed `USD 169,050` median across `32` disclosed postings (`High` confidence), and passed `verify_brief` after 1 rewrite.
 
 ### CLI Flags
 - `--role`, `--location`: required hiring role and target geography.
@@ -235,9 +275,7 @@ Observed live run ([samples/ambiguous_engineer_texas/](samples/ambiguous_enginee
 - `--save-sample`: also export `request.json`, `clarifications.json` (if paused), and trimmed `raw_postings.json`.
 - `--thread-id <id>`: optional LangGraph checkpoint thread ID.
 
-### Optional Streamlit UI (`feat/streamlit-ui` branch)
-
-An optional local web UI sits on top of `step_graph` and `MemorySaver` (`@st.cache_resource`), supporting live routing logs, interactive HITL clarification forms, evidence inspection, and JSON/Markdown downloads:
+### Streamlit Web UI
 
 ```powershell
 pip install -r requirements-ui.txt
@@ -259,7 +297,7 @@ See [docs/graph.md](docs/graph.md) for the raw Mermaid export from `build_graph(
 | Prompting & Structured Output | [src/scout/llm.py](src/scout/llm.py), [src/scout/prompts/](src/scout/prompts/), [src/scout/nodes/search.py](src/scout/nodes/search.py), [src/scout/nodes/analysis.py](src/scout/nodes/analysis.py) |
 | Adzuna Integration & Resilience | [src/scout/tools/adzuna.py](src/scout/tools/adzuna.py), [tests/fake_jobs.py](tests/fake_jobs.py), [tests/test_adzuna_tool.py](tests/test_adzuna_tool.py) |
 | Sample Runs & Write-Up | [samples/](samples/), [docs/WRITEUP.md](docs/WRITEUP.md) |
-| Optional UI (`feat/streamlit-ui`) | [src/scout/app.py](src/scout/app.py), [tests/test_ui.py](tests/test_ui.py), [requirements-ui.txt](requirements-ui.txt) |
+| Streamlit UI | [src/scout/app.py](src/scout/app.py), [tests/test_ui.py](tests/test_ui.py), [requirements-ui.txt](requirements-ui.txt) |
 
 ---
 

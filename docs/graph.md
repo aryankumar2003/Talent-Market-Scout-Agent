@@ -1,4 +1,6 @@
-# Talent Market Scout Graph Topology
+# Talent Market Scout Graph & Architecture Reference
+
+## 1. Compiled LangGraph Topology
 
 Generated directly from `build_graph().get_graph().draw_mermaid()`:
 
@@ -51,8 +53,38 @@ graph TD;
 	classDef last fill:#bfb6fc
 ```
 
-## Key Nodes & Routers
-- **Clarification Loop (`assess_request -> route_clarity -> ask_user -> merge_answers -> assess_request`)**: `ask_user` contains only LangGraph's `interrupt()` call; capped at 2 clarification rounds.
-- **Bounded Search & Broaden Loop (`plan_search -> fetch -> collect_dedupe -> filter_relevance -> route_enough -> broaden -> fetch`)**: `fetch` binds `search_jobs` (`content_and_artifact`, max 8 calls/round, 6 pages/variant, 50/page); `broaden` retries up to 2 times (`retry 1`: title synonyms + drop seniority + wider date window; `retry 2`: wider location).
-- **Parallel Analysis (`dispatch -> fan_out_batches [Send] -> extract_batch -> aggregate`)**: Uniform 40-posting `Send` batches with ID validation + missing-ID re-queue, followed by one skill-clustering call and deterministic Python `Stats`.
-- **Brief Grounding Loop (`write_brief -> verify_brief -> route_brief_valid -> render`)**: Checks every brief number and insight attribution against computed `Stats`, retrying once before selective deterministic template repair.
+## 2. Entrypoint & Checkpointer Integration (`cli.py` + `app.py`)
+
+Both interfaces drive the exact same compiled `StateGraph` through `step_graph()` in [src/scout/cli.py](../src/scout/cli.py):
+
+```mermaid
+flowchart LR
+    CLI["CLI (cli.py: run_session)"] -->|"stream_mode='updates'"| STEP["step_graph()"]
+    UI["Streamlit UI (app.py: @st.cache_resource)"] -->|"stream_mode='updates'"| STEP
+    STEP -->|"thread_id"| GRAPH["Compiled StateGraph + MemorySaver"]
+    GRAPH -->|"__interrupt__ payload"| STEP
+    STEP -->|"CLI prompt / Streamlit form"| RESUME["Command(resume=answers)"]
+    RESUME -->|"same thread_id"| STEP
+```
+
+## 3. Nodes, Routers & State Reducers
+
+| Component | Kind | Role | Key Bounds / Reducers |
+| :--- | :--- | :--- | :--- |
+| `intake` | Code node | Normalizes `HiringRequest` & initializes counters | Sets `clarification_round=0`, `retry_count=0`, `brief_verify_attempts=0` |
+| `assess_request` | Strong LLM node | Checks operational clarity + country guard | Rejects unsupported Adzuna countries deterministically |
+| `route_clarity` | Pure router | Branches unclear vs. clear | Hard cap: `MAX_CLARIFICATION_ROUNDS = 2` |
+| `ask_user` | HITL node | Calls `interrupt()` only (zero LLM calls) | Reads `pending_questions`, stores `pending_answers` |
+| `merge_answers` | Strong LLM node | Pairs Q&A into `clarifications` & updates request | Appends via `operator.add` |
+| `plan_search` | Strong LLM node | Drafts `SearchPlan` variants & window | Preserves resolved `country` & `where` |
+| `fetch` | Fast LLM + tools | Bounded `bind_tools([search_jobs])` loop | Max `8` calls/round, `6` pages/variant, `50` results/page |
+| `collect_dedupe` | Code node | Reads `ToolMessage.artifact` into state | `raw_postings` via `merge_postings`; tracks `processed_tool_call_ids` |
+| `filter_relevance` | Fast LLM node | Title-level batch pass (100/batch) | Validates IDs are a subset of each batch |
+| `route_enough` | Pure router | Checks `relevant_ids` vs. threshold | `MIN_RELEVANT_POSTINGS = 30`, `MAX_BROADEN_RETRIES = 2` |
+| `broaden` | Strong LLM + code | Expands search on low volume | Retry 1: title variants + drop seniority + date; Retry 2: location |
+| `dispatch` / `fan_out_batches` | Code + `Send` router | Emits 40-posting `Send("extract_batch", ...)` tasks | Skips directly to `aggregate` if 0 relevant postings |
+| `extract_batch` | Fast LLM worker | Extracts `PostingFacts` per posting in parallel | Subset ID validation + 1 missing-ID re-queue + fallback |
+| `aggregate` | Strong LLM + Python | 1 skill-cluster call + deterministic `Stats` | `analytics/{salary,skills,confidence}` (zero LLM math) |
+| `write_brief` | Strong LLM / template | Drafts `BriefDraft`; code builds `Brief` & `RunNotes` | Returns `status='insufficient_data'` (`hiring_outlook=None`) if `0` |
+| `verify_brief` / `route_brief_valid` | Code + pure router | Validates numbers, `metric_key`, `confidence`, `evidence_ids` | `MAX_BRIEF_VERIFY_RETRIES = 1`, then selective template repair |
+| `render` | Code node | Formats `brief_json` & `brief_markdown` | Outputs written to `trace.md`, `brief.json`, `brief.md` |
