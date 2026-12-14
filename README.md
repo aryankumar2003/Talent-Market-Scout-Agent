@@ -11,55 +11,58 @@ Every numeric claim in the final brief (demand volume, employer concentration, p
 ```mermaid
 flowchart LR
     subgraph UI["Interfaces (Thin Entrypoints)"]
-        CLI["CLI: src/scout/cli.py\n(--role, --location, --verbose, --replay, --save-sample)"]
-        ST["Streamlit UI: src/scout/app.py\n(@st.cache_resource + st.session_state)"]
-        RUNNER["Shared Stream Runner: step_graph()\n(stream_mode='updates' + Command resume)"]
+        CLI["CLI: src/scout/cli.py<br/>--role, --location, --verbose, --replay, --save-sample"]
+        ST["Streamlit UI: src/scout/app.py<br/>@st.cache_resource + st.session_state"]
+        RUNNER["Shared Stream Runner: step_graph()<br/>stream_mode='updates' + Command(resume)"]
         CLI --> RUNNER
         ST --> RUNNER
     end
 
     subgraph GRAPH["LangGraph Orchestrator (src/scout/graph.py)"]
-        STATE["ScoutState (TypedDict)\nmerge_postings | add_messages | operator.add"]
-        CP["MemorySaver Checkpointer\n(JsonPlusSerializer + thread_id)"]
-        NODES["Nodes: intake | search | analysis | brief"]
-        ROUTERS["Pure Routers (src/scout/routing.py)\nroute_clarity | route_enough | fan_out_batches | route_brief_valid"]
-        RUNNER <--> CP
-        CP <--> NODES
-        NODES <--> STATE
-        NODES --> ROUTERS
+        STATE["ScoutState (TypedDict)<br/>merge_postings, add_messages, operator.add"]
+        CP["MemorySaver Checkpointer<br/>JsonPlusSerializer + thread_id"]
+        NODES["Nodes<br/>intake, search, analysis, brief"]
+        ROUTERS["Pure Routers (src/scout/routing.py)<br/>route_clarity, route_enough, fan_out_batches, route_brief_valid"]
+        RUNNER <-->|"stream / resume"| CP
+        CP <--> STATE
+        STATE <--> NODES
+        STATE --> ROUTERS
     end
 
     subgraph LLM_LAYER["LLM Layer (src/scout/llm.py + prompts/)"]
-        STRONG["Strong Tier (MODEL_STRONG)\nassess_request, merge_answers, plan_search,\nbroaden, cluster_skills, write_brief"]
-        FAST["Fast Tier (MODEL_FAST)\nfetch (bind_tools), filter_relevance,\nextract_batch (parallel Send)"]
-        GUARD["invoke_structured()\n.with_retry() + fallback_model"]
+        STRONG["Strong Tier (MODEL_STRONG)<br/>assess_request, merge_answers, plan_search,<br/>broaden, aggregate (cluster_skills), write_brief"]
+        FAST_S["Fast Tier Structured (MODEL_FAST)<br/>filter_relevance, extract_batch (Send)"]
+        FAST_T["Fast Tier Tool-Calling (MODEL_FAST)<br/>fetch via bind_tools([search_jobs])"]
+        GUARD["invoke_structured()<br/>.with_retry() + cross-tier fallback_model"]
         STRONG --> GUARD
-        FAST --> GUARD
+        FAST_S --> GUARD
     end
 
     subgraph TOOLS["Job Search & Resilience (src/scout/tools/adzuna.py)"]
-        TOOL["@tool search_jobs\n(response_format='content_and_artifact')"]
-        CLIENT["AdzunaClient / FakeJobsClient\n(httpx timeouts + tenacity backoff + secret scrubbing)"]
-        CACHE[("SHA-256 Disk Cache\n.cache/ (--replay offline)")]
+        TOOL["@tool search_jobs<br/>response_format='content_and_artifact'"]
+        CLIENT["AdzunaClient / FakeJobsClient<br/>httpx timeouts + tenacity backoff + secret scrubbing"]
+        CACHE[("SHA-256 Disk Cache<br/>.cache/ (--replay offline)")]
         TOOL --> CLIENT
         CLIENT <--> CACHE
     end
 
     subgraph ANALYTICS["Deterministic Analytics (No LLM / No LangGraph)"]
-        DEDUPE["dedupe.py\nID + normalized signature"]
-        SAL["salary.py\nmidpoints, country floors, 10x outlier filter, P25/50/75"]
-        SKILLS["skills.py\nsymbol-safe norm, aliases, once-per-posting sets"]
-        CONF["confidence.py\nHigh / Medium / Low thresholds"]
+        DEDUPE["dedupe.py<br/>ID + normalized signature"]
+        SAL["salary.py<br/>midpoints, country floors, 10x outlier filter, P25/50/75"]
+        SKILLS["skills.py<br/>symbol-safe norm, aliases, once-per-posting sets"]
+        CONF["confidence.py<br/>High / Medium / Low thresholds"]
     end
 
     subgraph OUT["Outputs"]
-        ART["brief.json | brief.md | trace.md\n(+ optional sample artifacts)"]
+        ART["brief.json, brief.md, trace.md<br/>+ optional sample artifacts"]
     end
 
-    NODES <--> LLM_LAYER
-    NODES <--> TOOL
+    NODES <-->|"structured prompts"| GUARD
+    NODES <-->|"tool loop"| FAST_T
+    FAST_T <--> TOOL
     NODES --> ANALYTICS
-    RUNNER --> OUT
+    CLI -->|"writes artifacts"| OUT
+    ST -->|"4 tabs + downloads"| OUT
 ```
 
 ### Core Architectural Principles
@@ -74,33 +77,33 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    START(["Start (HiringRequest)"]) --> INTAKE["intake\nNormalize inputs, init counters"]
-    INTAKE --> ASSESS["assess_request (Strong LLM)\nRole family + supported Adzuna country guard"]
+    START(["Start (HiringRequest)"]) --> INTAKE["intake<br/>Normalize inputs, init counters"]
+    INTAKE --> ASSESS["assess_request (Strong LLM)<br/>Role family + supported Adzuna country guard"]
 
-    ASSESS --> R_CLARITY{"route_clarity\nClear & supported country,\nor round >= 2?"}
-    R_CLARITY -->|"unclear & round < 2"| ASK["ask_user\ninterrupt() ONLY (no LLM)"]
-    ASK -.->|"Command(resume=answers)"| MERGE["merge_answers (Strong LLM)\nPair Q&A, update request & assumptions"]
+    ASSESS --> R_CLARITY{"route_clarity<br/>Clear & supported country,<br/>or round >= 2?"}
+    R_CLARITY -->|"unclear & round < 2"| ASK["ask_user<br/>interrupt() ONLY (no LLM)"]
+    ASK -.->|"Command(resume=answers)"| MERGE["merge_answers (Strong LLM)<br/>Pair Q&A, update request & assumptions"]
     MERGE --> ASSESS
 
-    R_CLARITY -->|"clear (or cap reached)"| PLAN["plan_search (Strong LLM)\nTitle variants, max_days_old, target_postings"]
-    PLAN --> FETCH["fetch (Fast LLM + bind_tools)\nBounded loop: max 8 calls/round, 6 pages, 50/page"]
-    FETCH --> COLLECT["collect_dedupe (Code)\nExtract ToolMessage artifacts into raw_postings"]
-    COLLECT --> FILTER["filter_relevance (Fast LLM)\nTitle-level batch pass (100/batch)"]
+    R_CLARITY -->|"clear (or cap=2 forced)"| PLAN["plan_search (Strong LLM)<br/>Title variants, max_days_old, target_postings"]
+    PLAN --> FETCH["fetch (Fast LLM + bind_tools)<br/>Bounded loop: max 8 calls/round, 6 pages, 50/page"]
+    FETCH --> COLLECT["collect_dedupe (Code)<br/>Extract ToolMessage artifacts into raw_postings"]
+    COLLECT --> FILTER["filter_relevance (Fast LLM)<br/>Title-level batch pass (100/batch)"]
 
-    FILTER --> R_ENOUGH{"route_enough\nrelevant >= 30\nor retry_count >= 2?"}
-    R_ENOUGH -->|"too few & retries left"| BROADEN["broaden (Strong LLM + Code)\nRetry 1: title variants, drop seniority, widen days\nRetry 2: widen location (city -> region -> country)"]
+    FILTER --> R_ENOUGH{"route_enough<br/>relevant >= 30<br/>or retry_count >= 2?"}
+    R_ENOUGH -->|"too few & retries left"| BROADEN["broaden (Strong LLM + Code)<br/>Retry 1: title variants, drop seniority, widen days<br/>Retry 2: widen location (city -> region -> country)"]
     BROADEN --> FETCH
 
-    R_ENOUGH -->|"enough (or cap reached)"| DISPATCH["dispatch (Code)\nPrepare 40-posting batches"]
-    DISPATCH -->|"fan_out_batches: 0 relevant"| AGG["aggregate\n1 LLM skill-cluster call + deterministic Stats"]
-    DISPATCH -->|"fan_out_batches: Send x N"| EXTRACT["extract_batch (Fast LLM, parallel)\nExtract facts, validate IDs, re-queue missing"]
+    R_ENOUGH -->|"enough (or cap=2)"| DISPATCH["dispatch (Code)<br/>Prepare 40-posting batches"]
+    DISPATCH -->|"fan_out_batches: 0 relevant"| AGG["aggregate<br/>1 LLM skill-cluster call + deterministic Stats"]
+    DISPATCH -->|"fan_out_batches: Send x N"| EXTRACT["extract_batch (Fast LLM, parallel)<br/>Extract facts, validate IDs, re-queue missing"]
     EXTRACT --> AGG
 
-    AGG --> WRITE["write_brief (Strong LLM)\nFacts sheet -> BriefDraft (or insufficient_data if 0)"]
-    WRITE --> VERIFY["verify_brief (Code)\nCheck numbers, metric_key, confidence, evidence_ids"]
-    VERIFY --> R_BRIEF{"route_brief_valid\nMismatch & attempts <= 1?"}
+    AGG --> WRITE["write_brief (Strong LLM if >0,<br/>code insufficient_data if 0)"]
+    WRITE --> VERIFY["verify_brief (Code)<br/>Check grounding; repair failing fields after retry"]
+    VERIFY --> R_BRIEF{"route_brief_valid<br/>Mismatch & attempts <= 1?"}
     R_BRIEF -->|"rewrite (max 1 retry)"| WRITE
-    R_BRIEF -->|"render (or template-repaired)"| RENDER["render (Code)\nFormat brief.json & brief.md"]
+    R_BRIEF -->|"render"| RENDER["render (Code)<br/>Format brief.json & brief.md"]
     RENDER --> END_NODE(["End"])
 ```
 

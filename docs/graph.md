@@ -59,12 +59,15 @@ Both interfaces drive the exact same compiled `StateGraph` through `step_graph()
 
 ```mermaid
 flowchart LR
-    CLI["CLI (cli.py: run_session)"] -->|"stream_mode='updates'"| STEP["step_graph()"]
-    UI["Streamlit UI (app.py: @st.cache_resource)"] -->|"stream_mode='updates'"| STEP
-    STEP -->|"thread_id"| GRAPH["Compiled StateGraph + MemorySaver"]
-    GRAPH -->|"__interrupt__ payload"| STEP
-    STEP -->|"CLI prompt / Streamlit form"| RESUME["Command(resume=answers)"]
-    RESUME -->|"same thread_id"| STEP
+    CLI["CLI: cli.py (run_session)"] -->|"1. start / resume (thread_id)"| STEP["step_graph()"]
+    UI["Streamlit: app.py (@st.cache_resource)"] -->|"1. start / resume (thread_id)"| STEP
+    STEP <-->|"2. stream_mode='updates'"| GRAPH["Compiled StateGraph + MemorySaver"]
+    STEP -->|"3a. returns pending_interrupt"| CLI
+    STEP -->|"3a. returns pending_interrupt"| UI
+    CLI -->|"3b. Command(resume=answers)"| STEP
+    UI -->|"3b. Command(resume=answers)"| STEP
+    STEP -->|"4. returns final_state + route_events"| CLI
+    STEP -->|"4. returns final_state + route_events"| UI
 ```
 
 ## 3. Nodes, Routers & State Reducers
